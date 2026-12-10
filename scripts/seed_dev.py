@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from app.core.database import AsyncSessionLocal, engine
 from app.core.security import hash_password
+from app.models import billing, complaint, customer, lead, system, user, visit  # noqa: F401
 from app.models.base import Base
 from app.models.customer import Customer, CustomerSegment, Product, ProductCategory, RiskLevel
 from app.models.user import Team, Territory, User, UserRole
