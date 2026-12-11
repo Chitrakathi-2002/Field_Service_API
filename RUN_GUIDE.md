@@ -77,6 +77,12 @@ Seeded 3 test accounts, products, and sample customer successfully!
 ```
 *(If already seeded, it prints: `Seed data already exists.`)*
 
+To create or reset only the three login accounts (including their Argon2
+password hashes), run:
+```powershell
+.\.venv\Scripts\python.exe scripts\seed_login_accounts.py
+```
+
 | Role | Email | Password |
 |---|---|---|
 | **Sales Administrator** | `admin@fieldservice.com` | `Admin@123` |

@@ -6,12 +6,12 @@
 -- which tables are READY (implemented in ORM + Alembic) vs PLANNED (Phase 3-5).
 --
 -- READINESS STATUS SUMMARY:
---   [READY - Phase 1/2]  territories, teams, users, audit_logs
---   [PLANNED - Phase 3]  products, customers, visits, follow_ups, leads, sample_trials
---   [PLANNED - Phase 4]  invoices, invoice_items, payments, expense_claims,
---                        complaints, complaint_media, complaint_comments
---   [PLANNED - Phase 5]  dealers, dealer_achievements, market_intel, eod_reports,
---                        sales_targets, sales_configs, notifications
+--   [READY - Phase 1/2]  fs-territories, fs-teams, fs-users, fs-audit_logs
+--   [PLANNED - Phase 3]  fs-products, fs-customers, fs-visits, fs-follow_ups, fs-leads, fs-sample_trials
+--   [PLANNED - Phase 4]  fs-invoices, fs-invoice_items, fs-payments, fs-expense_claims,
+--                        fs-complaints, fs-complaint_media, fs-complaint_comments
+--   [PLANNED - Phase 5]  fs-dealers, fs-dealer_achievements, fs-market_intel, fs-eod_reports,
+--                        fs-sales_targets, fs-sales_configs, fs-notifications
 -- ============================================================================
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
@@ -92,7 +92,7 @@ END $$;
 -- ============================================================================
 
 -- [READY] Geographic sales territories
-CREATE TABLE IF NOT EXISTS public.territories (
+CREATE TABLE IF NOT EXISTS public."fs-territories" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     name VARCHAR(100) NOT NULL UNIQUE,
     cluster VARCHAR(100) NOT NULL,
@@ -104,26 +104,26 @@ CREATE TABLE IF NOT EXISTS public.territories (
 );
 
 -- [READY] Sales teams (enforces supervisor-to-team isolation)
-CREATE TABLE IF NOT EXISTS public.teams (
+CREATE TABLE IF NOT EXISTS public."fs-teams" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     name VARCHAR(120) NOT NULL UNIQUE,
-    territory_id UUID REFERENCES public.territories(id) ON DELETE SET NULL,
+    territory_id UUID REFERENCES public."fs-territories"(id) ON DELETE SET NULL,
     supervisor_id UUID, -- FK to users(id) added after users table
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- [READY] Authenticated users across the 3 RBAC roles
-CREATE TABLE IF NOT EXISTS public.users (
+-- [READY] Authenticated users across the 3 RBAC roles plus legacy QC accounts
+CREATE TABLE IF NOT EXISTS public."fs-users" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     name VARCHAR(150) NOT NULL,
     email VARCHAR(150) NOT NULL UNIQUE,
     mobile VARCHAR(20) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
     role user_role NOT NULL DEFAULT 'field_sales_executive',
-    territory_id UUID REFERENCES public.territories(id) ON DELETE SET NULL,
-    team_id UUID REFERENCES public.teams(id) ON DELETE SET NULL,
+    territory_id UUID REFERENCES public."fs-territories"(id) ON DELETE SET NULL,
+    team_id UUID REFERENCES public."fs-teams"(id) ON DELETE SET NULL,
     region VARCHAR(100),
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     last_login_at TIMESTAMPTZ,
@@ -131,19 +131,19 @@ CREATE TABLE IF NOT EXISTS public.users (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS ix_users_email ON public.users(email);
-CREATE INDEX IF NOT EXISTS ix_users_team_id ON public.users(team_id);
+CREATE INDEX IF NOT EXISTS ix_users_email ON public."fs-users"(email);
+CREATE INDEX IF NOT EXISTS ix_users_team_id ON public."fs-users"(team_id);
 
-ALTER TABLE public.teams
+ALTER TABLE public."fs-teams"
     DROP CONSTRAINT IF EXISTS fk_teams_supervisor_id;
-ALTER TABLE public.teams
+ALTER TABLE public."fs-teams"
     ADD CONSTRAINT fk_teams_supervisor_id
-    FOREIGN KEY (supervisor_id) REFERENCES public.users(id) ON DELETE SET NULL;
+    FOREIGN KEY (supervisor_id) REFERENCES public."fs-users"(id) ON DELETE SET NULL;
 
 -- [READY] Immutable audit trail for logins, role/team changes & approvals
-CREATE TABLE IF NOT EXISTS public.audit_logs (
+CREATE TABLE IF NOT EXISTS public."fs-audit_logs" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    actor_user_id UUID REFERENCES public.users(id) ON DELETE SET NULL,
+    actor_user_id UUID REFERENCES public."fs-users"(id) ON DELETE SET NULL,
     actor_role VARCHAR(50),
     action VARCHAR(100) NOT NULL,
     entity_type VARCHAR(80) NOT NULL,
@@ -155,15 +155,15 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS ix_audit_logs_actor ON public.audit_logs(actor_user_id);
-CREATE INDEX IF NOT EXISTS ix_audit_logs_action ON public.audit_logs(action);
-CREATE INDEX IF NOT EXISTS ix_audit_logs_created_at ON public.audit_logs(created_at);
+CREATE INDEX IF NOT EXISTS ix_audit_logs_actor ON public."fs-audit_logs"(actor_user_id);
+CREATE INDEX IF NOT EXISTS ix_audit_logs_action ON public."fs-audit_logs"(action);
+CREATE INDEX IF NOT EXISTS ix_audit_logs_created_at ON public."fs-audit_logs"(created_at);
 
 -- ============================================================================
 -- 3. FIELD OPERATIONS: PRODUCTS, CUSTOMERS, VISITS, LEADS [PLANNED - Phase 3]
 -- ============================================================================
 
-CREATE TABLE IF NOT EXISTS public.products (
+CREATE TABLE IF NOT EXISTS public."fs-products" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     sku VARCHAR(50) NOT NULL UNIQUE,
     name VARCHAR(150) NOT NULL,
@@ -175,7 +175,7 @@ CREATE TABLE IF NOT EXISTS public.products (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS public.customers (
+CREATE TABLE IF NOT EXISTS public."fs-customers" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     company_name VARCHAR(200) NOT NULL,
     contact_person VARCHAR(150) NOT NULL,
@@ -185,9 +185,9 @@ CREATE TABLE IF NOT EXISTS public.customers (
     segment customer_segment NOT NULL,
     location VARCHAR(255) NOT NULL,
     city VARCHAR(100) NOT NULL,
-    territory_id UUID REFERENCES public.territories(id) ON DELETE SET NULL,
-    team_id UUID REFERENCES public.teams(id) ON DELETE SET NULL,
-    assigned_user_id UUID REFERENCES public.users(id) ON DELETE SET NULL,
+    territory_id UUID REFERENCES public."fs-territories"(id) ON DELETE SET NULL,
+    team_id UUID REFERENCES public."fs-teams"(id) ON DELETE SET NULL,
+    assigned_user_id UUID REFERENCES public."fs-users"(id) ON DELETE SET NULL,
     risk_category risk_level NOT NULL DEFAULT 'low',
     status VARCHAR(50) NOT NULL DEFAULT 'clear',
     estimated_monthly_consumption NUMERIC(12, 2),
@@ -197,14 +197,14 @@ CREATE TABLE IF NOT EXISTS public.customers (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS ix_customers_assigned_user ON public.customers(assigned_user_id);
-CREATE INDEX IF NOT EXISTS ix_customers_team_id ON public.customers(team_id);
+CREATE INDEX IF NOT EXISTS ix_customers_assigned_user ON public."fs-customers"(assigned_user_id);
+CREATE INDEX IF NOT EXISTS ix_customers_team_id ON public."fs-customers"(team_id);
 
-CREATE TABLE IF NOT EXISTS public.visits (
+CREATE TABLE IF NOT EXISTS public."fs-visits" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    customer_id UUID NOT NULL REFERENCES public.customers(id) ON DELETE CASCADE,
-    user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
-    team_id UUID REFERENCES public.teams(id) ON DELETE SET NULL,
+    customer_id UUID NOT NULL REFERENCES public."fs-customers"(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES public."fs-users"(id) ON DELETE CASCADE,
+    team_id UUID REFERENCES public."fs-teams"(id) ON DELETE SET NULL,
     visit_date DATE NOT NULL,
     visit_time TIME NOT NULL,
     location_lat NUMERIC(9, 6),
@@ -223,15 +223,15 @@ CREATE TABLE IF NOT EXISTS public.visits (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS ix_visits_user_date ON public.visits(user_id, visit_date);
-CREATE INDEX IF NOT EXISTS ix_visits_team_date ON public.visits(team_id, visit_date);
+CREATE INDEX IF NOT EXISTS ix_visits_user_date ON public."fs-visits"(user_id, visit_date);
+CREATE INDEX IF NOT EXISTS ix_visits_team_date ON public."fs-visits"(team_id, visit_date);
 
-CREATE TABLE IF NOT EXISTS public.follow_ups (
+CREATE TABLE IF NOT EXISTS public."fs-follow_ups" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    customer_id UUID NOT NULL REFERENCES public.customers(id) ON DELETE CASCADE,
-    user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
-    assigned_to_user_id UUID NOT NULL REFERENCES public.users(id),
-    team_id UUID REFERENCES public.teams(id) ON DELETE SET NULL,
+    customer_id UUID NOT NULL REFERENCES public."fs-customers"(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES public."fs-users"(id) ON DELETE CASCADE,
+    assigned_to_user_id UUID NOT NULL REFERENCES public."fs-users"(id),
+    team_id UUID REFERENCES public."fs-teams"(id) ON DELETE SET NULL,
     follow_up_type follow_up_type NOT NULL,
     scheduled_date DATE NOT NULL,
     scheduled_time TIME NOT NULL,
@@ -245,15 +245,15 @@ CREATE TABLE IF NOT EXISTS public.follow_ups (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS public.leads (
+CREATE TABLE IF NOT EXISTS public."fs-leads" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     company_name VARCHAR(200) NOT NULL,
     contact_person VARCHAR(150) NOT NULL,
     phone VARCHAR(20) NOT NULL,
     segment customer_segment NOT NULL,
-    territory_id UUID REFERENCES public.territories(id) ON DELETE SET NULL,
-    team_id UUID REFERENCES public.teams(id) ON DELETE SET NULL,
-    user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    territory_id UUID REFERENCES public."fs-territories"(id) ON DELETE SET NULL,
+    team_id UUID REFERENCES public."fs-teams"(id) ON DELETE SET NULL,
+    user_id UUID NOT NULL REFERENCES public."fs-users"(id) ON DELETE CASCADE,
     estimated_monthly_consumption NUMERIC(12, 2),
     consumption_unit VARCHAR(30),
     deal_value NUMERIC(12, 2),
@@ -263,16 +263,16 @@ CREATE TABLE IF NOT EXISTS public.leads (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS ix_leads_user_status ON public.leads(user_id, status);
-CREATE INDEX IF NOT EXISTS ix_leads_team_status ON public.leads(team_id, status);
+CREATE INDEX IF NOT EXISTS ix_leads_user_status ON public."fs-leads"(user_id, status);
+CREATE INDEX IF NOT EXISTS ix_leads_team_status ON public."fs-leads"(team_id, status);
 
-CREATE TABLE IF NOT EXISTS public.sample_trials (
+CREATE TABLE IF NOT EXISTS public."fs-sample_trials" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    lead_id UUID REFERENCES public.leads(id) ON DELETE CASCADE,
-    customer_id UUID REFERENCES public.customers(id) ON DELETE CASCADE,
-    user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
-    team_id UUID REFERENCES public.teams(id) ON DELETE SET NULL,
-    product_sku VARCHAR(50) NOT NULL REFERENCES public.products(sku),
+    lead_id UUID REFERENCES public."fs-leads"(id) ON DELETE CASCADE,
+    customer_id UUID REFERENCES public."fs-customers"(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES public."fs-users"(id) ON DELETE CASCADE,
+    team_id UUID REFERENCES public."fs-teams"(id) ON DELETE SET NULL,
+    product_sku VARCHAR(50) NOT NULL REFERENCES public."fs-products"(sku),
     quantity INTEGER NOT NULL CHECK (quantity > 0),
     machine_rpm INTEGER,
     thread_tension VARCHAR(100),
@@ -290,35 +290,35 @@ CREATE TABLE IF NOT EXISTS public.sample_trials (
 -- 4. BILLING, EXPENSES & COMPLAINTS [PLANNED - Phase 4]
 -- ============================================================================
 
-CREATE TABLE IF NOT EXISTS public.invoices (
+CREATE TABLE IF NOT EXISTS public."fs-invoices" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     invoice_number VARCHAR(50) NOT NULL UNIQUE,
-    customer_id UUID NOT NULL REFERENCES public.customers(id) ON DELETE CASCADE,
-    user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
-    team_id UUID REFERENCES public.teams(id) ON DELETE SET NULL,
+    customer_id UUID NOT NULL REFERENCES public."fs-customers"(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES public."fs-users"(id) ON DELETE CASCADE,
+    team_id UUID REFERENCES public."fs-teams"(id) ON DELETE SET NULL,
     invoice_date DATE NOT NULL,
     total_amount NUMERIC(12, 2) NOT NULL CHECK (total_amount >= 0),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS public.invoice_items (
+CREATE TABLE IF NOT EXISTS public."fs-invoice_items" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    invoice_id UUID NOT NULL REFERENCES public.invoices(id) ON DELETE CASCADE,
+    invoice_id UUID NOT NULL REFERENCES public."fs-invoices"(id) ON DELETE CASCADE,
     product_name VARCHAR(150) NOT NULL,
-    product_sku VARCHAR(50) NOT NULL REFERENCES public.products(sku),
+    product_sku VARCHAR(50) NOT NULL REFERENCES public."fs-products"(sku),
     quantity INTEGER NOT NULL CHECK (quantity > 0),
     rate NUMERIC(12, 2) NOT NULL CHECK (rate >= 0),
     amount NUMERIC(12, 2) NOT NULL CHECK (amount >= 0),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS public.payments (
+CREATE TABLE IF NOT EXISTS public."fs-payments" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    customer_id UUID NOT NULL REFERENCES public.customers(id) ON DELETE CASCADE,
-    invoice_id UUID NOT NULL REFERENCES public.invoices(id) ON DELETE CASCADE,
-    user_id UUID REFERENCES public.users(id) ON DELETE SET NULL,
-    team_id UUID REFERENCES public.teams(id) ON DELETE SET NULL,
+    customer_id UUID NOT NULL REFERENCES public."fs-customers"(id) ON DELETE CASCADE,
+    invoice_id UUID NOT NULL REFERENCES public."fs-invoices"(id) ON DELETE CASCADE,
+    user_id UUID REFERENCES public."fs-users"(id) ON DELETE SET NULL,
+    team_id UUID REFERENCES public."fs-teams"(id) ON DELETE SET NULL,
     due_amount NUMERIC(12, 2) NOT NULL,
     payment_terms VARCHAR(50) NOT NULL,
     due_date DATE NOT NULL,
@@ -330,32 +330,32 @@ CREATE TABLE IF NOT EXISTS public.payments (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS ix_payments_team_status ON public.payments(team_id, status, due_date);
+CREATE INDEX IF NOT EXISTS ix_payments_team_status ON public."fs-payments"(team_id, status, due_date);
 
-CREATE TABLE IF NOT EXISTS public.expense_claims (
+CREATE TABLE IF NOT EXISTS public."fs-expense_claims" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
-    team_id UUID REFERENCES public.teams(id) ON DELETE SET NULL,
+    user_id UUID NOT NULL REFERENCES public."fs-users"(id) ON DELETE CASCADE,
+    team_id UUID REFERENCES public."fs-teams"(id) ON DELETE SET NULL,
     category expense_category NOT NULL,
     amount NUMERIC(12, 2) NOT NULL CHECK (amount > 0.00),
     description TEXT NOT NULL,
     receipt_url TEXT,
     status expense_status NOT NULL DEFAULT 'pending',
-    approved_by UUID REFERENCES public.users(id) ON DELETE SET NULL,
+    approved_by UUID REFERENCES public."fs-users"(id) ON DELETE SET NULL,
     approved_at TIMESTAMPTZ,
     rejection_reason TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS public.complaints (
+CREATE TABLE IF NOT EXISTS public."fs-complaints" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     complaint_number VARCHAR(50) NOT NULL UNIQUE,
-    customer_id UUID NOT NULL REFERENCES public.customers(id) ON DELETE CASCADE,
-    user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
-    team_id UUID REFERENCES public.teams(id) ON DELETE SET NULL,
-    invoice_id UUID REFERENCES public.invoices(id) ON DELETE SET NULL,
-    product_sku VARCHAR(50) NOT NULL REFERENCES public.products(sku),
+    customer_id UUID NOT NULL REFERENCES public."fs-customers"(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES public."fs-users"(id) ON DELETE CASCADE,
+    team_id UUID REFERENCES public."fs-teams"(id) ON DELETE SET NULL,
+    invoice_id UUID REFERENCES public."fs-invoices"(id) ON DELETE SET NULL,
+    product_sku VARCHAR(50) NOT NULL REFERENCES public."fs-products"(sku),
     batch_number VARCHAR(50) NOT NULL,
     complaint_type complaint_type NOT NULL,
     description TEXT NOT NULL,
@@ -367,18 +367,18 @@ CREATE TABLE IF NOT EXISTS public.complaints (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS public.complaint_media (
+CREATE TABLE IF NOT EXISTS public."fs-complaint_media" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    complaint_id UUID NOT NULL REFERENCES public.complaints(id) ON DELETE CASCADE,
+    complaint_id UUID NOT NULL REFERENCES public."fs-complaints"(id) ON DELETE CASCADE,
     file_url TEXT NOT NULL,
     file_type media_type NOT NULL,
     uploaded_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS public.complaint_comments (
+CREATE TABLE IF NOT EXISTS public."fs-complaint_comments" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    complaint_id UUID NOT NULL REFERENCES public.complaints(id) ON DELETE CASCADE,
-    user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    complaint_id UUID NOT NULL REFERENCES public."fs-complaints"(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES public."fs-users"(id) ON DELETE CASCADE,
     comment TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -387,18 +387,18 @@ CREATE TABLE IF NOT EXISTS public.complaint_comments (
 -- 5. REPORTING, TARGETS, CONFIG & NOTIFICATIONS [PLANNED - Phase 5]
 -- ============================================================================
 
-CREATE TABLE IF NOT EXISTS public.dealers (
+CREATE TABLE IF NOT EXISTS public."fs-dealers" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     dealer_name VARCHAR(200) NOT NULL,
     location VARCHAR(255) NOT NULL,
-    territory_id UUID REFERENCES public.territories(id) ON DELETE SET NULL,
+    territory_id UUID REFERENCES public."fs-territories"(id) ON DELETE SET NULL,
     monthly_target NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS public.dealer_achievements (
+CREATE TABLE IF NOT EXISTS public."fs-dealer_achievements" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    dealer_id UUID NOT NULL REFERENCES public.dealers(id) ON DELETE CASCADE,
+    dealer_id UUID NOT NULL REFERENCES public."fs-dealers"(id) ON DELETE CASCADE,
     month VARCHAR(20) NOT NULL,
     year INTEGER NOT NULL,
     achieved_amount NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
@@ -407,10 +407,10 @@ CREATE TABLE IF NOT EXISTS public.dealer_achievements (
     CONSTRAINT unique_dealer_period UNIQUE (dealer_id, month, year)
 );
 
-CREATE TABLE IF NOT EXISTS public.market_intel (
+CREATE TABLE IF NOT EXISTS public."fs-market_intel" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
-    team_id UUID REFERENCES public.teams(id) ON DELETE SET NULL,
+    user_id UUID NOT NULL REFERENCES public."fs-users"(id) ON DELETE CASCADE,
+    team_id UUID REFERENCES public."fs-teams"(id) ON DELETE SET NULL,
     competitor_name VARCHAR(100),
     product_type VARCHAR(100),
     competitor_price NUMERIC(10, 2),
@@ -427,12 +427,12 @@ CREATE TABLE IF NOT EXISTS public.market_intel (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS public.eod_reports (
+CREATE TABLE IF NOT EXISTS public."fs-eod_reports" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
-    team_id UUID REFERENCES public.teams(id) ON DELETE SET NULL,
+    user_id UUID NOT NULL REFERENCES public."fs-users"(id) ON DELETE CASCADE,
+    team_id UUID REFERENCES public."fs-teams"(id) ON DELETE SET NULL,
     report_date DATE NOT NULL,
-    territory_id UUID REFERENCES public.territories(id) ON DELETE SET NULL,
+    territory_id UUID REFERENCES public."fs-territories"(id) ON DELETE SET NULL,
     visits_completed INTEGER NOT NULL CHECK (visits_completed >= 0),
     orders_booked INTEGER NOT NULL CHECK (orders_booked >= 0),
     payments_collected NUMERIC(12, 2) NOT NULL CHECK (payments_collected >= 0.00),
@@ -445,31 +445,31 @@ CREATE TABLE IF NOT EXISTS public.eod_reports (
     CONSTRAINT unique_user_date_report UNIQUE (user_id, report_date)
 );
 
-CREATE TABLE IF NOT EXISTS public.sales_targets (
+CREATE TABLE IF NOT EXISTS public."fs-sales_targets" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     target_type target_type NOT NULL,
-    team_id UUID REFERENCES public.teams(id) ON DELETE CASCADE,
-    user_id UUID REFERENCES public.users(id) ON DELETE CASCADE,
+    team_id UUID REFERENCES public."fs-teams"(id) ON DELETE CASCADE,
+    user_id UUID REFERENCES public."fs-users"(id) ON DELETE CASCADE,
     month INTEGER NOT NULL CHECK (month BETWEEN 1 AND 12),
     year INTEGER NOT NULL,
     target_amount NUMERIC(12, 2) NOT NULL CHECK (target_amount >= 0),
     achieved_amount NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
-    created_by UUID REFERENCES public.users(id) ON DELETE SET NULL,
+    created_by UUID REFERENCES public."fs-users"(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS public.sales_configs (
+CREATE TABLE IF NOT EXISTS public."fs-sales_configs" (
     key VARCHAR(100) PRIMARY KEY,
     value JSONB NOT NULL,
     description TEXT,
-    updated_by UUID REFERENCES public.users(id) ON DELETE SET NULL,
+    updated_by UUID REFERENCES public."fs-users"(id) ON DELETE SET NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS public.notifications (
+CREATE TABLE IF NOT EXISTS public."fs-notifications" (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES public."fs-users"(id) ON DELETE CASCADE,
     type notification_type NOT NULL,
     title VARCHAR(150) NOT NULL,
     message TEXT NOT NULL,

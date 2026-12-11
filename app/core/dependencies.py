@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.exceptions import ForbiddenException, UnauthorizedException
 from app.core.security import decode_token
-from app.models.user import User, UserRole
+from app.models.user import AccountStatus, RoleName, User
 from app.repositories.user_repository import UserRepository
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -41,13 +41,13 @@ async def get_current_user(
     user = await UserRepository(db).get_by_id(user_id)
     if user is None:
         raise UnauthorizedException("Authenticated user no longer exists", code="USER_NOT_FOUND")
-    if not user.is_active:
-        raise ForbiddenException("Account is deactivated", code="ACCOUNT_INACTIVE")
+    if user.account_status != AccountStatus.ACTIVE.value:
+        raise ForbiddenException("Account is not active", code="ACCOUNT_INACTIVE")
 
     return user
 
 
-def require_roles(*allowed_roles: UserRole) -> Callable[[User], User]:
+def require_roles(*allowed_roles: RoleName) -> Callable[[User], User]:
     """Dependency factory enforcing server-side RBAC on protected endpoints."""
 
     async def _role_checker(current_user: User = Depends(get_current_user)) -> User:

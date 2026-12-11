@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     storage_secret_key: SecretStr | None = None
     storage_endpoint_url: str | None = None
 
+    # Supabase (Backend-only integration)
+    supabase_url: str | None = None
+    supabase_publishable_key: SecretStr | None = None
+    supabase_service_role_key: SecretStr | None = None
+
     # CORS
     cors_origins: str = "http://localhost:3000,http://localhost:8080"
 
