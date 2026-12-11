@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from alembic import context
 from app.core.config import get_settings
-from app.models import billing, complaint, customer, lead, system, user, visit  # noqa: F401
+from app.models import customer, system, user  # noqa: F401
 from app.models.base import Base
 
 config = context.config

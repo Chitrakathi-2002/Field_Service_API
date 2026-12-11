@@ -1,70 +1,135 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, String, Uuid
+from sqlalchemy import DateTime, ForeignKey, Index, String, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, UUIDTimestampMixin
 
 
-class UserRole(StrEnum):
-    SALES_ADMINISTRATOR = "sales_administrator"
-    SALES_SUPERVISOR = "sales_supervisor"
-    FIELD_SALES_EXECUTIVE = "field_sales_executive"
+class RoleName(StrEnum):
+    SALES_ADMINISTRATOR = "SALES_ADMINISTRATOR"
+    SALES_SUPERVISOR = "SALES_SUPERVISOR"
+    FIELD_SALES_EXECUTIVE = "FIELD_SALES_EXECUTIVE"
 
 
-class Territory(UUIDTimestampMixin, Base):
-    __tablename__ = "territories"
-
-    name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
-    cluster: Mapped[str] = mapped_column(String(100), nullable=False)
-    zone: Mapped[str] = mapped_column(String(100), nullable=False)
-    region: Mapped[str] = mapped_column(String(100), nullable=False)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+class AccountStatus(StrEnum):
+    ACTIVE = "ACTIVE"
+    INACTIVE = "INACTIVE"
+    PENDING = "PENDING"
 
 
-class Team(UUIDTimestampMixin, Base):
-    __tablename__ = "teams"
+class AssignmentStatus(StrEnum):
+    ACTIVE = "ACTIVE"
+    ENDED = "ENDED"
 
-    name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
-    territory_id: Mapped[UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("territories.id", ondelete="SET NULL"), nullable=True
-    )
-    supervisor_id: Mapped[UUID | None] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.id", ondelete="SET NULL", use_alter=True, name="fk_teams_supervisor_id"),
-        nullable=True,
-    )
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
-    members: Mapped[list["User"]] = relationship(
-        "User", back_populates="team", foreign_keys="User.team_id"
+class Role(Base):
+    """Normalized role catalog."""
+
+    __tablename__ = "roles"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    role_name: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
+    description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
     )
 
 
 class User(UUIDTimestampMixin, Base):
+    """Application user linked to a normalized Role."""
+
     __tablename__ = "users"
 
-    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    full_name: Mapped[str] = mapped_column(String(150), nullable=False)
     email: Mapped[str] = mapped_column(String(150), unique=True, index=True, nullable=False)
-    mobile: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)
+    mobile_number: Mapped[str] = mapped_column(String(20), unique=True, index=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
-    role: Mapped[UserRole] = mapped_column(
-        Enum(UserRole, name="user_role", values_callable=lambda x: [e.value for e in x]),
+    role_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("roles.id", ondelete="RESTRICT"),
+        index=True,
         nullable=False,
-        default=UserRole.FIELD_SALES_EXECUTIVE,
     )
-    territory_id: Mapped[UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("territories.id", ondelete="SET NULL"), nullable=True
+    account_status: Mapped[str] = mapped_column(
+        String(20), default=AccountStatus.ACTIVE.value, nullable=False
     )
-    team_id: Mapped[UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("teams.id", ondelete="SET NULL"), nullable=True, index=True
-    )
-    region: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    team: Mapped[Team | None] = relationship(
-        "Team", back_populates="members", foreign_keys=[team_id]
+    role_obj: Mapped[Role] = relationship("Role", lazy="joined")
+
+    @property
+    def role(self) -> RoleName:
+        return RoleName(self.role_obj.role_name)
+
+    @property
+    def is_active(self) -> bool:
+        return self.account_status == AccountStatus.ACTIVE.value
+
+
+class SupervisorExecutiveAssignment(UUIDTimestampMixin, Base):
+    """Tracks executive-to-supervisor assignments with full history."""
+
+    __tablename__ = "supervisor_executive_assignments"
+
+    supervisor_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        index=True,
+        nullable=False,
+    )
+    executive_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        index=True,
+        nullable=False,
+    )
+    assigned_by: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    assigned_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
+    effective_end_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    assignment_status: Mapped[str] = mapped_column(
+        String(20), default=AssignmentStatus.ACTIVE.value, nullable=False
+    )
+
+    supervisor: Mapped[User] = relationship("User", foreign_keys=[supervisor_id], lazy="joined")
+    executive: Mapped[User] = relationship("User", foreign_keys=[executive_id], lazy="joined")
+
+    __table_args__ = (
+        Index(
+            "uq_active_executive_assignment",
+            "executive_id",
+            unique=True,
+            postgresql_where=text("assignment_status = 'ACTIVE'"),
+            sqlite_where=text("assignment_status = 'ACTIVE'"),
+        ),
+    )
+
+
+class UserSession(Base):
+    """Revocable refresh token session store."""
+
+    __tablename__ = "user_sessions"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    refresh_token_jti: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
     )

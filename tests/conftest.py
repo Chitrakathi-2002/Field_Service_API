@@ -8,7 +8,8 @@ from app.core.database import get_db
 from app.core.security import hash_password
 from app.main import app
 from app.models.base import Base
-from app.models.user import Team, Territory, User, UserRole
+from app.models.user import AccountStatus, RoleName, User
+from app.repositories.user_repository import UserRepository
 
 TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 
@@ -40,56 +41,68 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
 
 @pytest.fixture
 async def seeded_users(db_session: AsyncSession) -> dict[str, User]:
-    territory = Territory(name="Pune Central", cluster="West", zone="Zone A", region="West (MH)")
-    db_session.add(territory)
-    await db_session.flush()
-
-    team = Team(name="Alpha Team", territory_id=territory.id)
-    db_session.add(team)
-    await db_session.flush()
+    repo = UserRepository(db_session)
+    roles = await repo.ensure_default_roles()
 
     admin = User(
-        name="Admin User",
+        full_name="Admin User",
         email="admin@example.com",
-        mobile="9000000001",
+        mobile_number="9000000001",
         password_hash=hash_password("Secret123!"),
-        role=UserRole.SALES_ADMINISTRATOR,
-        is_active=True,
+        role_id=roles[RoleName.SALES_ADMINISTRATOR].id,
+        account_status=AccountStatus.ACTIVE.value,
     )
-    supervisor = User(
-        name="Supervisor User",
-        email="supervisor@example.com",
-        mobile="9000000002",
+    supervisor_a = User(
+        full_name="Supervisor Alpha",
+        email="sup_a@example.com",
+        mobile_number="9000000002",
         password_hash=hash_password("Secret123!"),
-        role=UserRole.SALES_SUPERVISOR,
-        team_id=team.id,
-        territory_id=territory.id,
-        is_active=True,
+        role_id=roles[RoleName.SALES_SUPERVISOR].id,
+        account_status=AccountStatus.ACTIVE.value,
     )
-    executive = User(
-        name="Executive User",
-        email="exec@example.com",
-        mobile="9000000003",
+    supervisor_b = User(
+        full_name="Supervisor Beta",
+        email="sup_b@example.com",
+        mobile_number="9000000003",
         password_hash=hash_password("Secret123!"),
-        role=UserRole.FIELD_SALES_EXECUTIVE,
-        team_id=team.id,
-        territory_id=territory.id,
-        is_active=True,
+        role_id=roles[RoleName.SALES_SUPERVISOR].id,
+        account_status=AccountStatus.ACTIVE.value,
+    )
+    executive_1 = User(
+        full_name="Executive One",
+        email="exec1@example.com",
+        mobile_number="9000000004",
+        password_hash=hash_password("Secret123!"),
+        role_id=roles[RoleName.FIELD_SALES_EXECUTIVE].id,
+        account_status=AccountStatus.ACTIVE.value,
+    )
+    executive_2 = User(
+        full_name="Executive Two",
+        email="exec2@example.com",
+        mobile_number="9000000005",
+        password_hash=hash_password("Secret123!"),
+        role_id=roles[RoleName.FIELD_SALES_EXECUTIVE].id,
+        account_status=AccountStatus.ACTIVE.value,
     )
     inactive = User(
-        name="Inactive User",
+        full_name="Inactive User",
         email="inactive@example.com",
-        mobile="9000000004",
+        mobile_number="9000000006",
         password_hash=hash_password("Secret123!"),
-        role=UserRole.FIELD_SALES_EXECUTIVE,
-        is_active=False,
+        role_id=roles[RoleName.FIELD_SALES_EXECUTIVE].id,
+        account_status=AccountStatus.INACTIVE.value,
     )
-    db_session.add_all([admin, supervisor, executive, inactive])
+    db_session.add_all([admin, supervisor_a, supervisor_b, executive_1, executive_2, inactive])
     await db_session.commit()
+
+    for u in (admin, supervisor_a, supervisor_b, executive_1, executive_2, inactive):
+        await db_session.refresh(u)
 
     return {
         "admin": admin,
-        "supervisor": supervisor,
-        "executive": executive,
+        "supervisor_a": supervisor_a,
+        "supervisor_b": supervisor_b,
+        "executive_1": executive_1,
+        "executive_2": executive_2,
         "inactive": inactive,
     }
