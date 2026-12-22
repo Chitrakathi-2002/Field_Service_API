@@ -4,11 +4,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.scope import DataScope
 from app.models.billing import ExpenseClaim, ExpenseStatus, Invoice, Payment, PaymentStatus
 from app.models.complaint import Complaint, ComplaintStatus
-from app.models.user import User
 from app.repositories.base import paginate_query
-from app.repositories.field_ops_repository import _apply_role_scope
 
 
 class BillingComplaintsRepository:
@@ -16,14 +15,14 @@ class BillingComplaintsRepository:
         self.session = session
 
     async def list_invoices(
-        self, *, actor: User, page: int = 1, page_size: int = 50
+        self, *, scope: DataScope, page: int = 1, page_size: int = 50
     ) -> tuple[list[Invoice], int]:
         query = (
             select(Invoice)
             .options(selectinload(Invoice.items))
             .order_by(Invoice.invoice_date.desc())
         )
-        query = _apply_role_scope(query, Invoice, actor, owner_field="user_id")
+        query = scope.apply(query, Invoice, owner_field="user_id")
         return await paginate_query(self.session, query, page=page, page_size=page_size)
 
     async def get_invoice(self, invoice_id: UUID) -> Invoice | None:
@@ -35,13 +34,13 @@ class BillingComplaintsRepository:
     async def list_payments(
         self,
         *,
-        actor: User,
+        scope: DataScope,
         status: PaymentStatus | None = None,
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[Payment], int]:
         query = select(Payment).order_by(Payment.due_date.asc())
-        query = _apply_role_scope(query, Payment, actor, owner_field="user_id")
+        query = scope.apply(query, Payment, owner_field="user_id")
         if status is not None:
             query = query.where(Payment.status == status)
         return await paginate_query(self.session, query, page=page, page_size=page_size)
@@ -53,13 +52,13 @@ class BillingComplaintsRepository:
     async def list_expenses(
         self,
         *,
-        actor: User,
+        scope: DataScope,
         status: ExpenseStatus | None = None,
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[ExpenseClaim], int]:
         query = select(ExpenseClaim).order_by(ExpenseClaim.created_at.desc())
-        query = _apply_role_scope(query, ExpenseClaim, actor, owner_field="user_id")
+        query = scope.apply(query, ExpenseClaim, owner_field="user_id")
         if status is not None:
             query = query.where(ExpenseClaim.status == status)
         return await paginate_query(self.session, query, page=page, page_size=page_size)
@@ -71,7 +70,7 @@ class BillingComplaintsRepository:
     async def list_complaints(
         self,
         *,
-        actor: User,
+        scope: DataScope,
         status: ComplaintStatus | None = None,
         page: int = 1,
         page_size: int = 50,
@@ -81,7 +80,7 @@ class BillingComplaintsRepository:
             .options(selectinload(Complaint.comments))
             .order_by(Complaint.created_at.desc())
         )
-        query = _apply_role_scope(query, Complaint, actor, owner_field="user_id")
+        query = scope.apply(query, Complaint, owner_field="user_id")
         if status is not None:
             query = query.where(Complaint.status == status)
         return await paginate_query(self.session, query, page=page, page_size=page_size)

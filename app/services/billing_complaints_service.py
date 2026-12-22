@@ -4,7 +4,13 @@ from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import AppException, ForbiddenException, NotFoundException
+from app.core.exceptions import (
+    AppException,
+    ConflictException,
+    ForbiddenException,
+    NotFoundException,
+)
+from app.core.scope import DataScope, resolve_scope
 from app.models.billing import (
     ExpenseClaim,
     ExpenseStatus,
@@ -40,29 +46,32 @@ class BillingComplaintsService:
         self.ops_repo = FieldOpsRepository(session)
         self.audit = AuditService(session)
 
-    def _assert_access(self, *, actor: User, owner_id: UUID | None, team_id: UUID | None) -> None:
-        if actor.role == UserRole.SALES_ADMINISTRATOR:
-            return
-        if actor.role == UserRole.SALES_SUPERVISOR:
-            if actor.team_id is None or team_id != actor.team_id:
-                raise ForbiddenException(
-                    "Access denied for another team", code="TEAM_ISOLATION_DENIED"
-                )
-            return
-        if owner_id != actor.id:
-            raise ForbiddenException(
-                "Access denied for another executive's record", code="IDOR_DENIED"
-            )
+    async def _assert_access(
+        self, *, actor: User, owner_id: UUID | None, team_id: UUID | None
+    ) -> DataScope:
+        scope = await resolve_scope(self.session, actor)
+        scope.assert_access(owner_id=owner_id, team_id=team_id)
+        return scope
 
-    async def list_invoices(self, *, actor: User) -> list[InvoiceSummary]:
-        items, _ = await self.repo.list_invoices(actor=actor)
-        return [InvoiceSummary.model_validate(inv) for inv in items]
+    async def list_invoices(
+        self, *, actor: User, page: int = 1, page_size: int = 50
+    ) -> tuple[list[InvoiceSummary], int]:
+        items, total = await self.repo.list_invoices(
+            scope=await resolve_scope(self.session, actor),
+            page=page,
+            page_size=page_size,
+        )
+        return [InvoiceSummary.model_validate(x) for x in items], total
 
     async def create_invoice(self, *, payload: InvoiceCreate, actor: User) -> InvoiceSummary:
         customer = await self.ops_repo.get_customer(payload.customer_id)
         if customer is None:
             raise NotFoundException("Customer not found", code="CUSTOMER_NOT_FOUND")
-        self._assert_access(
+        if customer.archived_at is not None:
+            raise ConflictException(
+                "This customer is archived. Restore it first.", code="CUSTOMER_ARCHIVED"
+            )
+        await self._assert_access(
             actor=actor, owner_id=customer.assigned_user_id, team_id=customer.team_id
         )
 
@@ -123,10 +132,20 @@ class BillingComplaintsService:
         return InvoiceSummary.model_validate(refreshed)
 
     async def list_payments(
-        self, *, actor: User, status: PaymentStatus | None = None
-    ) -> list[PaymentSummary]:
-        items, _ = await self.repo.list_payments(actor=actor, status=status)
-        return [PaymentSummary.model_validate(p) for p in items]
+        self,
+        *,
+        actor: User,
+        status: PaymentStatus | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> tuple[list[PaymentSummary], int]:
+        items, total = await self.repo.list_payments(
+            scope=await resolve_scope(self.session, actor),
+            status=status,
+            page=page,
+            page_size=page_size,
+        )
+        return [PaymentSummary.model_validate(x) for x in items], total
 
     async def collect_payment(
         self, *, payment_id: UUID, collected_amount: Decimal, actor: User
@@ -134,27 +153,53 @@ class BillingComplaintsService:
         payment = await self.repo.get_payment(payment_id)
         if payment is None:
             raise NotFoundException("Payment not found", code="PAYMENT_NOT_FOUND")
-        self._assert_access(actor=actor, owner_id=payment.user_id, team_id=payment.team_id)
+        await self._assert_access(actor=actor, owner_id=payment.user_id, team_id=payment.team_id)
 
-        payment.collected_amount = collected_amount
+        if payment.status == PaymentStatus.COLLECTED:
+            raise ConflictException("This payment is already fully collected", code="ALREADY_PAID")
+        outstanding = payment.due_amount - payment.collected_amount
+        if collected_amount > outstanding:
+            raise AppException(
+                f"Amount exceeds the outstanding balance of {outstanding}",
+                code="AMOUNT_EXCEEDS_DUE",
+            )
+        payment.collected_amount = payment.collected_amount + collected_amount
         payment.collected_date = datetime.now(UTC)
-        payment.status = PaymentStatus.COLLECTED
+        payment.status = (
+            PaymentStatus.COLLECTED
+            if payment.collected_amount >= payment.due_amount
+            else PaymentStatus.PARTIAL
+        )
         await self.audit.record(
             action="PAYMENT_COLLECTED",
             entity_type="payment",
             entity_id=str(payment.id),
             actor_user_id=actor.id,
             actor_role=actor.role.value,
-            new_values={"collected_amount": str(collected_amount)},
+            new_values={
+                "amount": str(collected_amount),
+                "total_collected": str(payment.collected_amount),
+                "status": payment.status.value,
+            },
         )
         await self.session.commit()
         return PaymentSummary.model_validate(payment)
 
     async def list_expenses(
-        self, *, actor: User, status: ExpenseStatus | None = None
-    ) -> list[ExpenseClaimSummary]:
-        items, _ = await self.repo.list_expenses(actor=actor, status=status)
-        return [ExpenseClaimSummary.model_validate(e) for e in items]
+        self,
+        *,
+        actor: User,
+        status: ExpenseStatus | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> tuple[list[ExpenseClaimSummary], int]:
+        items, total = await self.repo.list_expenses(
+            scope=await resolve_scope(self.session, actor),
+            status=status,
+            page=page,
+            page_size=page_size,
+        )
+        return [ExpenseClaimSummary.model_validate(x) for x in items], total
 
     async def create_expense(
         self, *, payload: ExpenseClaimCreate, actor: User
@@ -184,7 +229,8 @@ class BillingComplaintsService:
             raise NotFoundException("Expense claim not found", code="EXPENSE_NOT_FOUND")
 
         if actor.role == UserRole.SALES_SUPERVISOR:
-            if actor.team_id is None or claim.team_id != actor.team_id:
+            scope = await resolve_scope(self.session, actor)
+            if claim.team_id is None or claim.team_id not in scope.team_ids:
                 raise ForbiddenException(
                     "Supervisors can only review claims from their own team",
                     code="TEAM_ISOLATION_DENIED",
@@ -211,16 +257,30 @@ class BillingComplaintsService:
         return ExpenseClaimSummary.model_validate(claim)
 
     async def list_complaints(
-        self, *, actor: User, status: ComplaintStatus | None = None
-    ) -> list[ComplaintSummary]:
-        items, _ = await self.repo.list_complaints(actor=actor, status=status)
-        return [ComplaintSummary.model_validate(c) for c in items]
+        self,
+        *,
+        actor: User,
+        status: ComplaintStatus | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> tuple[list[ComplaintSummary], int]:
+        items, total = await self.repo.list_complaints(
+            scope=await resolve_scope(self.session, actor),
+            status=status,
+            page=page,
+            page_size=page_size,
+        )
+        return [ComplaintSummary.model_validate(x) for x in items], total
 
     async def create_complaint(self, *, payload: ComplaintCreate, actor: User) -> ComplaintSummary:
         customer = await self.ops_repo.get_customer(payload.customer_id)
         if customer is None:
             raise NotFoundException("Customer not found", code="CUSTOMER_NOT_FOUND")
-        self._assert_access(
+        if customer.archived_at is not None:
+            raise ConflictException(
+                "This customer is archived. Restore it first.", code="CUSTOMER_ARCHIVED"
+            )
+        await self._assert_access(
             actor=actor, owner_id=customer.assigned_user_id, team_id=customer.team_id
         )
         if await self.ops_repo.get_product_by_sku(payload.product_sku) is None:
@@ -248,7 +308,9 @@ class BillingComplaintsService:
         complaint = await self.repo.get_complaint(complaint_id)
         if complaint is None:
             raise NotFoundException("Complaint not found", code="COMPLAINT_NOT_FOUND")
-        self._assert_access(actor=actor, owner_id=complaint.user_id, team_id=complaint.team_id)
+        await self._assert_access(
+            actor=actor, owner_id=complaint.user_id, team_id=complaint.team_id
+        )
 
         complaint.status = payload.status
         if payload.resolution_notes is not None:
@@ -266,7 +328,9 @@ class BillingComplaintsService:
         complaint = await self.repo.get_complaint(complaint_id)
         if complaint is None:
             raise NotFoundException("Complaint not found", code="COMPLAINT_NOT_FOUND")
-        self._assert_access(actor=actor, owner_id=complaint.user_id, team_id=complaint.team_id)
+        await self._assert_access(
+            actor=actor, owner_id=complaint.user_id, team_id=complaint.team_id
+        )
 
         comment = ComplaintComment(
             complaint_id=complaint.id,

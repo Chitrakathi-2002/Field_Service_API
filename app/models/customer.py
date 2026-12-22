@@ -1,8 +1,9 @@
+from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 from uuid import UUID
 
-from sqlalchemy import Boolean, Enum, ForeignKey, Numeric, String, Uuid
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Numeric, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, UUIDTimestampMixin
@@ -81,3 +82,6 @@ class Customer(UUIDTimestampMixin, Base):
     )
     consumption_unit: Mapped[str | None] = mapped_column(String(30), nullable=True)
     product_interest: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )

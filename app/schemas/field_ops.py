@@ -76,6 +76,7 @@ class CustomerSummary(BaseModel):
     estimated_monthly_consumption: Decimal | None = None
     consumption_unit: str | None = None
     product_interest: str | None = None
+    archived_at: datetime | None = None
     created_at: datetime
 
 

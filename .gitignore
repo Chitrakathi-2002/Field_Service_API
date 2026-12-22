@@ -23,3 +23,6 @@ uploads/
 # IDE
 .vscode/
 .idea/
+
+# Database backups (never commit)
+backups/

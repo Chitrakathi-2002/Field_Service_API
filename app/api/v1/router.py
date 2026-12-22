@@ -8,6 +8,7 @@ from app.api.v1.endpoints import (
     dashboard,
     health,
     leads,
+    system,
     teams,
     users,
     visits,
@@ -24,3 +25,4 @@ api_router.include_router(visits.router)
 api_router.include_router(leads.router)
 api_router.include_router(billing.router)
 api_router.include_router(complaints.router)
+api_router.include_router(system.router)

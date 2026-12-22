@@ -3,10 +3,17 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import AppException, ForbiddenException, NotFoundException
+from app.core.clock import utcnow
+from app.core.exceptions import (
+    AppException,
+    ConflictException,
+    ForbiddenException,
+    NotFoundException,
+)
+from app.core.scope import DataScope, resolve_scope
 from app.models.customer import Customer, CustomerSegment
 from app.models.lead import Lead, LeadStatus, SampleTrial
-from app.models.user import User, UserRole
+from app.models.user import User, UserRole, UserStatus
 from app.models.visit import FollowUp, Visit
 from app.repositories.field_ops_repository import FieldOpsRepository
 from app.repositories.user_repository import UserRepository
@@ -35,21 +42,38 @@ class FieldOpsService:
         self.user_repo = UserRepository(session)
         self.audit = AuditService(session)
 
-    def _assert_record_access(
-        self, *, actor: User, owner_id: UUID | None, team_id: UUID | None
-    ) -> None:
-        if actor.role == UserRole.SALES_ADMINISTRATOR:
-            return
-        if actor.role == UserRole.SALES_SUPERVISOR:
-            if actor.team_id is None or team_id != actor.team_id:
-                raise ForbiddenException(
-                    "Access denied for another team's record", code="TEAM_ISOLATION_DENIED"
-                )
-            return
-        if owner_id != actor.id:
-            raise ForbiddenException(
-                "Access denied for another executive's record", code="IDOR_DENIED"
+    async def _scope(self, actor: User) -> DataScope:
+        return await resolve_scope(self.session, actor)
+
+    async def _assert_record_access(
+        self, *, actor: User, owner_id: UUID | None, team_id: UUID | None, extra=()
+    ) -> DataScope:
+        scope = await self._scope(actor)
+        scope.assert_access(owner_id=owner_id, team_id=team_id, extra_owner_ids=tuple(extra))
+        return scope
+
+    async def _resolve_assignee(self, *, scope: DataScope, user_id: UUID) -> User:
+        """A record may be assigned only to an active, non-admin user inside the actor's scope."""
+        assignee = await self.user_repo.get_by_id(user_id)
+        if assignee is None:
+            raise NotFoundException("Assigned user not found", code="USER_NOT_FOUND")
+        if not assignee.is_active or assignee.status != UserStatus.ACTIVE:
+            raise AppException("Assigned user is not active", code="USER_NOT_ACTIVE")
+        if assignee.role == UserRole.SALES_ADMINISTRATOR:
+            raise AppException(
+                "Records must be assigned to a supervisor or executive", code="INVALID_ASSIGNEE"
             )
+        if scope.is_admin:
+            return assignee
+        if scope.is_supervisor and (
+            assignee.id == scope.user_id or assignee.team_id in scope.team_ids
+        ):
+            return assignee
+        if scope.is_executive and assignee.id == scope.user_id:
+            return assignee
+        raise ForbiddenException(
+            "You can only assign work within your own team", code="ASSIGNEE_OUT_OF_SCOPE"
+        )
 
     async def list_products(self) -> list[ProductSummary]:
         return [ProductSummary.model_validate(p) for p in await self.repo.list_products()]
@@ -63,9 +87,11 @@ class FieldOpsService:
         search: str | None = None,
         segment: CustomerSegment | None = None,
         status: str | None = None,
+        include_archived: bool = False,
     ) -> tuple[list[CustomerSummary], int]:
         items, total = await self.repo.list_customers(
-            actor=actor,
+            include_archived=include_archived,
+            scope=await self._scope(actor),
             page=page,
             page_size=page_size,
             search=search,
@@ -74,22 +100,25 @@ class FieldOpsService:
         )
         return [CustomerSummary.model_validate(c) for c in items], total
 
-    async def get_customer(self, *, customer_id: UUID, actor: User) -> CustomerSummary:
+    async def _load_customer(self, customer_id: UUID, actor: User) -> tuple[Customer, DataScope]:
         customer = await self.repo.get_customer(customer_id)
         if customer is None:
             raise NotFoundException("Customer not found", code="CUSTOMER_NOT_FOUND")
-        self._assert_record_access(
+        scope = await self._assert_record_access(
             actor=actor, owner_id=customer.assigned_user_id, team_id=customer.team_id
         )
+        return customer, scope
+
+    async def get_customer(self, *, customer_id: UUID, actor: User) -> CustomerSummary:
+        customer, _ = await self._load_customer(customer_id, actor)
         return CustomerSummary.model_validate(customer)
 
     async def create_customer(self, *, payload: CustomerCreate, actor: User) -> CustomerSummary:
+        scope = await self._scope(actor)
         assigned_id = actor.id
         team_id = actor.team_id
-        if actor.role == UserRole.SALES_ADMINISTRATOR and payload.assigned_user_id is not None:
-            assignee = await self.user_repo.get_by_id(payload.assigned_user_id)
-            if assignee is None:
-                raise NotFoundException("Assigned user not found", code="USER_NOT_FOUND")
+        if payload.assigned_user_id is not None and payload.assigned_user_id != actor.id:
+            assignee = await self._resolve_assignee(scope=scope, user_id=payload.assigned_user_id)
             assigned_id = assignee.id
             team_id = assignee.team_id
 
@@ -118,7 +147,10 @@ class FieldOpsService:
             entity_id=str(customer.id),
             actor_user_id=actor.id,
             actor_role=actor.role.value,
-            new_values={"company_name": customer.company_name},
+            new_values={
+                "company_name": customer.company_name,
+                "assigned_user_id": str(assigned_id),
+            },
         )
         await self.session.commit()
         return CustomerSummary.model_validate(customer)
@@ -126,32 +158,107 @@ class FieldOpsService:
     async def update_customer(
         self, *, customer_id: UUID, payload: CustomerUpdate, actor: User
     ) -> CustomerSummary:
-        customer = await self.repo.get_customer(customer_id)
-        if customer is None:
-            raise NotFoundException("Customer not found", code="CUSTOMER_NOT_FOUND")
-        self._assert_record_access(
-            actor=actor, owner_id=customer.assigned_user_id, team_id=customer.team_id
-        )
+        customer, scope = await self._load_customer(customer_id, actor)
+        if customer.archived_at is not None:
+            raise ConflictException("Restore the customer before editing", code="CUSTOMER_ARCHIVED")
 
-        for field, value in payload.model_dump(exclude_unset=True).items():
-            if field == "assigned_user_id" and actor.role != UserRole.SALES_ADMINISTRATOR:
-                continue
-            setattr(
-                customer, field, str(value) if field == "email" and value is not None else value
+        changes = payload.model_dump(exclude_unset=True)
+        old_values: dict = {}
+        new_values: dict = {}
+
+        new_owner = changes.pop("assigned_user_id", None)
+        if new_owner is not None and new_owner != customer.assigned_user_id:
+            if scope.is_executive:
+                raise ForbiddenException(
+                    "Only supervisors and administrators can reassign customers",
+                    code="REASSIGN_FORBIDDEN",
+                )
+            assignee = await self._resolve_assignee(scope=scope, user_id=new_owner)
+            old_values["assigned_user_id"] = str(customer.assigned_user_id)
+            old_values["team_id"] = str(customer.team_id)
+            customer.assigned_user_id = assignee.id
+            # Visibility follows the owner: the customer moves to the new owner's team.
+            customer.team_id = assignee.team_id
+            new_values["assigned_user_id"] = str(assignee.id)
+            new_values["team_id"] = str(assignee.team_id)
+
+        for field, value in changes.items():
+            current = getattr(customer, field)
+            value = str(value) if field == "email" and value is not None else value
+            if current != value:
+                old_values[field] = None if current is None else str(current)
+                new_values[field] = None if value is None else str(value)
+                setattr(customer, field, value)
+
+        if new_values:
+            await self.audit.record(
+                action="CUSTOMER_UPDATED",
+                entity_type="customer",
+                entity_id=str(customer.id),
+                actor_user_id=actor.id,
+                actor_role=actor.role.value,
+                old_values=old_values,
+                new_values=new_values,
             )
-
         await self.session.commit()
         return CustomerSummary.model_validate(customer)
 
-    async def delete_customer(self, *, customer_id: UUID, actor: User) -> None:
-        customer = await self.repo.get_customer(customer_id)
-        if customer is None:
-            raise NotFoundException("Customer not found", code="CUSTOMER_NOT_FOUND")
-        self._assert_record_access(
-            actor=actor, owner_id=customer.assigned_user_id, team_id=customer.team_id
+    async def archive_customer(self, *, customer_id: UUID, actor: User) -> CustomerSummary:
+        customer, _ = await self._load_customer(customer_id, actor)
+        if customer.archived_at is None:
+            customer.archived_at = utcnow()
+            await self.audit.record(
+                action="CUSTOMER_ARCHIVED",
+                entity_type="customer",
+                entity_id=str(customer.id),
+                actor_user_id=actor.id,
+                actor_role=actor.role.value,
+            )
+            await self.session.commit()
+        return CustomerSummary.model_validate(customer)
+
+    async def restore_customer(self, *, customer_id: UUID, actor: User) -> CustomerSummary:
+        customer, scope = await self._load_customer(customer_id, actor)
+        if scope.is_executive:
+            raise ForbiddenException(
+                "Ask your supervisor to restore an archived customer", code="RESTORE_FORBIDDEN"
+            )
+        if customer.archived_at is not None:
+            customer.archived_at = None
+            await self.audit.record(
+                action="CUSTOMER_RESTORED",
+                entity_type="customer",
+                entity_id=str(customer.id),
+                actor_user_id=actor.id,
+                actor_role=actor.role.value,
+            )
+            await self.session.commit()
+        return CustomerSummary.model_validate(customer)
+
+    async def delete_customer(self, *, customer_id: UUID, actor: User) -> bool:
+        """Non-admins archive (reversible). Administrators may permanently delete only customers
+        with no invoices, payments or complaints. Returns True if permanently deleted."""
+        customer, scope = await self._load_customer(customer_id, actor)
+        if not scope.is_admin:
+            await self.archive_customer(customer_id=customer_id, actor=actor)
+            return False
+        if await self.repo.customer_has_financial_records(customer.id):
+            raise ConflictException(
+                "This customer has invoices, payments or complaints and cannot be deleted. "
+                "Archive it instead.",
+                code="CUSTOMER_HAS_RECORDS",
+            )
+        await self.audit.record(
+            action="CUSTOMER_DELETED",
+            entity_type="customer",
+            entity_id=str(customer.id),
+            actor_user_id=actor.id,
+            actor_role=actor.role.value,
+            old_values={"company_name": customer.company_name},
         )
         await self.session.delete(customer)
         await self.session.commit()
+        return True
 
     async def list_visits(
         self,
@@ -163,7 +270,7 @@ class FieldOpsService:
         page_size: int = 50,
     ) -> tuple[list[VisitSummary], int]:
         items, total = await self.repo.list_visits(
-            actor=actor,
+            scope=await self._scope(actor),
             visit_date=visit_date,
             customer_id=customer_id,
             page=page,
@@ -175,7 +282,11 @@ class FieldOpsService:
         customer = await self.repo.get_customer(payload.customer_id)
         if customer is None:
             raise NotFoundException("Customer not found", code="CUSTOMER_NOT_FOUND")
-        self._assert_record_access(
+        if customer.archived_at is not None:
+            raise ConflictException(
+                "This customer is archived. Restore it first.", code="CUSTOMER_ARCHIVED"
+            )
+        await self._assert_record_access(
             actor=actor, owner_id=customer.assigned_user_id, team_id=customer.team_id
         )
 
@@ -205,7 +316,7 @@ class FieldOpsService:
         visit = await self.repo.get_visit(visit_id)
         if visit is None:
             raise NotFoundException("Visit not found", code="VISIT_NOT_FOUND")
-        self._assert_record_access(actor=actor, owner_id=visit.user_id, team_id=visit.team_id)
+        await self._assert_record_access(actor=actor, owner_id=visit.user_id, team_id=visit.team_id)
         visit.status = payload.status
         if payload.discussion_summary is not None:
             visit.discussion_summary = payload.discussion_summary
@@ -213,22 +324,41 @@ class FieldOpsService:
         return VisitSummary.model_validate(visit)
 
     async def list_follow_ups(
-        self, *, actor: User, customer_id: UUID | None = None
-    ) -> list[FollowUpSummary]:
-        items, _ = await self.repo.list_follow_ups(actor=actor, customer_id=customer_id)
-        return [FollowUpSummary.model_validate(f) for f in items]
+        self,
+        *,
+        actor: User,
+        customer_id: UUID | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> tuple[list[FollowUpSummary], int]:
+        items, total = await self.repo.list_follow_ups(
+            scope=await self._scope(actor),
+            customer_id=customer_id,
+            page=page,
+            page_size=page_size,
+        )
+        return [FollowUpSummary.model_validate(f) for f in items], total
 
     async def create_follow_up(self, *, payload: FollowUpCreate, actor: User) -> FollowUpSummary:
         customer = await self.repo.get_customer(payload.customer_id)
         if customer is None:
             raise NotFoundException("Customer not found", code="CUSTOMER_NOT_FOUND")
-        self._assert_record_access(
+        if customer.archived_at is not None:
+            raise ConflictException(
+                "This customer is archived. Restore it first.", code="CUSTOMER_ARCHIVED"
+            )
+        scope = await self._assert_record_access(
             actor=actor, owner_id=customer.assigned_user_id, team_id=customer.team_id
         )
+        assignee_id = actor.id
+        if payload.assigned_to_user_id is not None and payload.assigned_to_user_id != actor.id:
+            assignee_id = (
+                await self._resolve_assignee(scope=scope, user_id=payload.assigned_to_user_id)
+            ).id
         follow_up = FollowUp(
             customer_id=customer.id,
             user_id=actor.id,
-            assigned_to_user_id=payload.assigned_to_user_id or actor.id,
+            assigned_to_user_id=assignee_id,
             team_id=actor.team_id or customer.team_id,
             follow_up_type=payload.follow_up_type,
             scheduled_date=payload.scheduled_date,
@@ -244,10 +374,17 @@ class FieldOpsService:
         return FollowUpSummary.model_validate(follow_up)
 
     async def list_leads(
-        self, *, actor: User, status: LeadStatus | None = None
-    ) -> list[LeadSummary]:
-        items, _ = await self.repo.list_leads(actor=actor, status=status)
-        return [LeadSummary.model_validate(item) for item in items]
+        self,
+        *,
+        actor: User,
+        status: LeadStatus | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> tuple[list[LeadSummary], int]:
+        items, total = await self.repo.list_leads(
+            scope=await self._scope(actor), status=status, page=page, page_size=page_size
+        )
+        return [LeadSummary.model_validate(item) for item in items], total
 
     async def create_lead(self, *, payload: LeadCreate, actor: User) -> LeadSummary:
         lead = Lead(
@@ -274,7 +411,7 @@ class FieldOpsService:
         lead = await self.repo.get_lead(lead_id)
         if lead is None:
             raise NotFoundException("Lead not found", code="LEAD_NOT_FOUND")
-        self._assert_record_access(actor=actor, owner_id=lead.user_id, team_id=lead.team_id)
+        await self._assert_record_access(actor=actor, owner_id=lead.user_id, team_id=lead.team_id)
         old_status = lead.status.value
         lead.status = status
         await self.audit.record(
@@ -289,9 +426,13 @@ class FieldOpsService:
         await self.session.commit()
         return LeadSummary.model_validate(lead)
 
-    async def list_sample_trials(self, *, actor: User) -> list[SampleTrialSummary]:
-        items, _ = await self.repo.list_sample_trials(actor=actor)
-        return [SampleTrialSummary.model_validate(t) for t in items]
+    async def list_sample_trials(
+        self, *, actor: User, page: int = 1, page_size: int = 50
+    ) -> tuple[list[SampleTrialSummary], int]:
+        items, total = await self.repo.list_sample_trials(
+            scope=await self._scope(actor), page=page, page_size=page_size
+        )
+        return [SampleTrialSummary.model_validate(t) for t in items], total
 
     async def create_sample_trial(
         self, *, payload: SampleTrialCreate, actor: User
@@ -310,13 +451,15 @@ class FieldOpsService:
             lead = await self.repo.get_lead(payload.lead_id)
             if lead is None:
                 raise NotFoundException("Lead not found", code="LEAD_NOT_FOUND")
-            self._assert_record_access(actor=actor, owner_id=lead.user_id, team_id=lead.team_id)
+            await self._assert_record_access(
+                actor=actor, owner_id=lead.user_id, team_id=lead.team_id
+            )
 
         if payload.customer_id is not None:
             cust = await self.repo.get_customer(payload.customer_id)
             if cust is None:
                 raise NotFoundException("Customer not found", code="CUSTOMER_NOT_FOUND")
-            self._assert_record_access(
+            await self._assert_record_access(
                 actor=actor, owner_id=cust.assigned_user_id, team_id=cust.team_id
             )
 

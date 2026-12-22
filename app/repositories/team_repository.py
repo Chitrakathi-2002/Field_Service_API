@@ -23,12 +23,29 @@ class TeamRepository:
         return result.scalar_one_or_none()
 
     async def get_by_supervisor(self, supervisor_id: UUID) -> Team | None:
+        """First team (by name) supervised by this user; supervisors may oversee several."""
+        teams = await self.list_by_supervisor(supervisor_id)
+        return teams[0] if teams else None
+
+    async def list_by_supervisor(self, supervisor_id: UUID) -> list[Team]:
         result = await self.session.execute(
             select(Team)
             .options(selectinload(Team.members))
             .where(Team.supervisor_id == supervisor_id)
+            .order_by(Team.name)
         )
-        return result.scalar_one_or_none()
+        return list(result.scalars().all())
+
+    async def list_by_ids(self, team_ids: set[UUID] | frozenset[UUID]) -> list[Team]:
+        if not team_ids:
+            return []
+        result = await self.session.execute(
+            select(Team)
+            .options(selectinload(Team.members))
+            .where(Team.id.in_(team_ids))
+            .order_by(Team.name)
+        )
+        return list(result.scalars().all())
 
     async def list_teams(self, *, page: int = 1, page_size: int = 20) -> tuple[list[Team], int]:
         query = select(Team).options(selectinload(Team.members)).order_by(Team.name)

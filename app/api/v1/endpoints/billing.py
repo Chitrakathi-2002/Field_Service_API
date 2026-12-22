@@ -16,18 +16,25 @@ from app.schemas.billing_complaints import (
     PaymentCollectRequest,
     PaymentSummary,
 )
-from app.schemas.common import ApiResponse
+from app.schemas.common import ApiResponse, PaginatedResponse, PaginationMeta
 from app.services.billing_complaints_service import BillingComplaintsService
 
 router = APIRouter(tags=["Invoices, Payments & Expenses"])
 
 
-@router.get("/invoices", response_model=ApiResponse[list[InvoiceSummary]])
+@router.get("/invoices", response_model=PaginatedResponse[InvoiceSummary])
 async def list_invoices(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> ApiResponse[list[InvoiceSummary]]:
-    return ApiResponse(data=await BillingComplaintsService(db).list_invoices(actor=actor))
+) -> PaginatedResponse[InvoiceSummary]:
+    items, total = await BillingComplaintsService(db).list_invoices(
+        actor=actor, page=page, page_size=page_size
+    )
+    return PaginatedResponse(
+        data=items, meta=PaginationMeta(page=page, page_size=page_size, total=total)
+    )
 
 
 @router.post(
@@ -43,14 +50,19 @@ async def create_invoice(
     )
 
 
-@router.get("/payments", response_model=ApiResponse[list[PaymentSummary]])
+@router.get("/payments", response_model=PaginatedResponse[PaymentSummary])
 async def list_payments(
     status_filter: PaymentStatus | None = Query(None, alias="status"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> ApiResponse[list[PaymentSummary]]:
-    return ApiResponse(
-        data=await BillingComplaintsService(db).list_payments(actor=actor, status=status_filter)
+) -> PaginatedResponse[PaymentSummary]:
+    items, total = await BillingComplaintsService(db).list_payments(
+        actor=actor, status=status_filter, page=page, page_size=page_size
+    )
+    return PaginatedResponse(
+        data=items, meta=PaginationMeta(page=page, page_size=page_size, total=total)
     )
 
 
@@ -68,14 +80,19 @@ async def collect_payment(
     )
 
 
-@router.get("/expenses", response_model=ApiResponse[list[ExpenseClaimSummary]])
+@router.get("/expenses", response_model=PaginatedResponse[ExpenseClaimSummary])
 async def list_expenses(
     status_filter: ExpenseStatus | None = Query(None, alias="status"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> ApiResponse[list[ExpenseClaimSummary]]:
-    return ApiResponse(
-        data=await BillingComplaintsService(db).list_expenses(actor=actor, status=status_filter)
+) -> PaginatedResponse[ExpenseClaimSummary]:
+    items, total = await BillingComplaintsService(db).list_expenses(
+        actor=actor, status=status_filter, page=page, page_size=page_size
+    )
+    return PaginatedResponse(
+        data=items, meta=PaginationMeta(page=page, page_size=page_size, total=total)
     )
 
 

@@ -1,0 +1,322 @@
+# Field Service API: container stack.
+#
+#   docker compose up -d --build                      core: db, migrate, api, worker (+ dev extras
+#                                                     from docker-compose.override.yml)
+#   docker compose --profile monitoring up -d         + Prometheus, Grafana, Loki, Alloy, exporters
+#   docker compose --profile tools up -d adminer      + Adminer database browser (dev)
+#
+# This file is the production-shaped base. docker-compose.override.yml (loaded automatically)
+# adds development conveniences; docker-compose.prod.yml hardens it for servers.
+# Configuration comes from .env (copy .env.example). Nothing here deletes volumes.
+
+name: salesapp
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"   # rotate each container's log at 10 MB ...
+    max-file: "5"     # ... and keep 5 files (about 50 MB per container)
+
+x-app-env: &app-env
+  APP_ENV: ${APP_ENV:-development}
+  APP_VERSION: ${APP_VERSION:-0.3.0}
+  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-field_service_db}
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in .env}
+  ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
+  REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,http://localhost:3000}
+  PUBLIC_APP_URL: ${PUBLIC_APP_URL:-http://localhost:8080}
+  BUSINESS_TIMEZONE: ${BUSINESS_TIMEZONE:-Asia/Kolkata}
+  RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
+  SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
+  LOG_FORMAT: json
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+x-app-hardening: &app-hardening
+  read_only: true                       # code and venv are immutable at runtime
+  tmpfs: ["/tmp:size=64m"]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+
+x-app-build: &app-build
+  context: .
+  dockerfile: infrastructure/docker/Dockerfile
+  target: runtime
+  args:
+    APP_VERSION: ${APP_VERSION:-0.3.0}
+    GIT_SHA: ${GIT_SHA:-unknown}
+
+services:
+  # ------------------------------------------------------------------ database
+  db:
+    image: postgres:16.16-alpine3.24
+    container_name: field-service-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-field_service_db}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data   # existing salesapp_postgres_data volume
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\" -q"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+    stop_grace_period: 60s     # let PostgreSQL checkpoint cleanly
+    shm_size: 256m
+    deploy:
+      resources:
+        limits: { memory: 1g }
+    logging: *default-logging
+
+  # ------------------------------------------------------------------ one-shot migrations
+  migrate:
+    build: *app-build
+    image: field-service-api:${APP_VERSION:-0.3.0}
+    container_name: field-service-migrate
+    command: ["sh", "-c", "python -m scripts.wait_for_db --timeout 90 && alembic upgrade head"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: migrate
+    <<: *app-hardening
+    depends_on:
+      db: { condition: service_healthy }
+    networks: [backend]
+    restart: "no"              # upgrade only; never downgrades or resets data
+    logging: *default-logging
+
+  # ------------------------------------------------------------------ HTTP API
+  api:
+    build: *app-build
+    image: field-service-api:${APP_VERSION:-0.3.0}
+    container_name: field-service-api
+    environment:
+      <<: *app-env
+      SERVICE_NAME: api
+      METRICS_PORT: "9100"     # internal only: not published, scraped by Prometheus
+    <<: *app-hardening
+    ports:
+      - "${API_BIND:-127.0.0.1}:${API_HOST_PORT:-8000}:8000"
+    depends_on:
+      db: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    networks: [backend, edge]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=4)"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    restart: unless-stopped
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits: { memory: 512m }
+    logging: *default-logging
+
+  # ------------------------------------------------------------------ background worker + scheduler
+  worker:
+    build: *app-build
+    image: field-service-api:${APP_VERSION:-0.3.0}
+    container_name: field-service-worker
+    command: ["python", "-m", "app.worker"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: worker
+      METRICS_PORT: "9101"
+    <<: *app-hardening
+    depends_on:
+      db: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    networks: [backend, edge]   # edge: outbound SMTP / push providers
+    healthcheck:
+      # The worker touches this file every WORKER_HEARTBEAT_SECONDS while its loop is healthy.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os,sys,time; sys.exit(time.time()-os.path.getmtime('/tmp/field-service-worker-heartbeat')>60)"
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 30s
+    restart: unless-stopped
+    stop_grace_period: 60s     # finish the job in progress before exit
+    deploy:
+      resources:
+        limits: { memory: 512m }
+    logging: *default-logging
+
+  # ================================================================== monitoring (opt-in)
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    container_name: field-service-prometheus
+    profiles: [monitoring]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}
+    volumes:
+      - ./infrastructure/monitoring/prometheus:/etc/prometheus:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}:9090"   # local only; never publish publicly
+    networks: [backend, observability]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { memory: 512m }
+    logging: *default-logging
+
+  grafana:
+    image: grafana/grafana:13.3.3
+    container_name: field-service-grafana
+    profiles: [monitoring]
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/field-service-overview.json
+    volumes:
+      - ./infrastructure/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_HOST_PORT:-3000}:3000"
+    depends_on:
+      prometheus: { condition: service_healthy }
+      loki: { condition: service_started }
+    networks: [observability]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { memory: 512m }
+    logging: *default-logging
+
+  loki:
+    image: grafana/loki:3.7.11
+    container_name: field-service-loki
+    profiles: [monitoring]
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./infrastructure/monitoring/loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki_data:/loki
+    networks: [observability]
+    # The Loki image has no shell or HTTP client for a health check; Prometheus scrapes
+    # loki:3100/metrics and the dashboard shows it as up/down.
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { memory: 512m }
+    logging: *default-logging
+
+  alloy:
+    image: grafana/alloy:v1.23.0
+    container_name: field-service-alloy
+    profiles: [monitoring]
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./infrastructure/monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - alloy_data:/var/lib/alloy/data
+      # Read container logs via the Docker API. Alloy only reads logs; nothing else uses it.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      loki: { condition: service_started }
+    networks: [observability]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { memory: 256m }
+    logging: *default-logging
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+    container_name: field-service-postgres-exporter
+    profiles: [monitoring]
+    environment:
+      DATA_SOURCE_URI: db:5432/${POSTGRES_DB:-field_service_db}?sslmode=disable
+      DATA_SOURCE_USER: ${POSTGRES_USER:-postgres}
+      DATA_SOURCE_PASS: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    depends_on:
+      db: { condition: service_healthy }
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9187/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { memory: 128m }
+    logging: *default-logging
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.55.1
+    container_name: field-service-cadvisor
+    profiles: [monitoring]
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=15s
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.project,com.docker.compose.service
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    devices: ["/dev/kmsg"]
+    privileged: true          # needed to read cgroup stats; monitoring profile only
+    networks: [observability]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { memory: 256m }
+    logging: *default-logging
+
+networks:
+  backend:
+    name: salesapp_backend
+    internal: true            # no route to the outside world; db is only reachable here
+  edge:
+    name: salesapp_edge       # published ports and outbound traffic (SMTP)
+  observability:
+    name: salesapp_observability
+
+volumes:
+  postgres_data:              # resolves to the existing salesapp_postgres_data volume
+  prometheus_data:
+  grafana_data:
+  loki_data:
+  alloy_data:

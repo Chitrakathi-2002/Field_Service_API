@@ -34,6 +34,7 @@ async def list_customers(
     search: str | None = None,
     segment: CustomerSegment | None = None,
     status_filter: str | None = Query(None, alias="status"),
+    include_archived: bool = False,
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[CustomerSummary]:
@@ -44,6 +45,7 @@ async def list_customers(
         search=search,
         segment=segment,
         status=status_filter,
+        include_archived=include_archived,
     )
     return PaginatedResponse(
         data=items,
@@ -89,11 +91,39 @@ async def update_customer(
     )
 
 
+@router.post("/customers/{customer_id}/archive", response_model=ApiResponse[CustomerSummary])
+async def archive_customer(
+    customer_id: UUID,
+    actor: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[CustomerSummary]:
+    """Hide a customer from active lists. Visits, invoices and history are kept."""
+    return ApiResponse(
+        data=await FieldOpsService(db).archive_customer(customer_id=customer_id, actor=actor)
+    )
+
+
+@router.post("/customers/{customer_id}/restore", response_model=ApiResponse[CustomerSummary])
+async def restore_customer(
+    customer_id: UUID,
+    actor: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[CustomerSummary]:
+    """Bring an archived customer back (supervisors and administrators)."""
+    return ApiResponse(
+        data=await FieldOpsService(db).restore_customer(customer_id=customer_id, actor=actor)
+    )
+
+
 @router.delete("/customers/{customer_id}", response_model=ApiResponse[MessageResponse])
 async def delete_customer(
     customer_id: UUID,
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[MessageResponse]:
-    await FieldOpsService(db).delete_customer(customer_id=customer_id, actor=actor)
-    return ApiResponse(data=MessageResponse(message="Customer deleted"))
+    """Executives and supervisors archive. Administrators permanently delete, but only
+    customers without invoices, payments or complaints."""
+    deleted = await FieldOpsService(db).delete_customer(customer_id=customer_id, actor=actor)
+    return ApiResponse(
+        data=MessageResponse(message="Customer deleted" if deleted else "Customer archived")
+    )

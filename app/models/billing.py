@@ -11,6 +11,7 @@ from app.models.base import Base, UUIDTimestampMixin
 
 class PaymentStatus(StrEnum):
     PENDING = "pending"
+    PARTIAL = "partial"
     COLLECTED = "collected"
     OVERDUE = "overdue"
 
@@ -35,7 +36,7 @@ class Invoice(UUIDTimestampMixin, Base):
     invoice_number: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
     customer_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("customers.id", ondelete="CASCADE"),
+        ForeignKey("customers.id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
     )
@@ -76,7 +77,7 @@ class Payment(UUIDTimestampMixin, Base):
 
     customer_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("customers.id", ondelete="CASCADE"),
+        ForeignKey("customers.id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
     )

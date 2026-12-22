@@ -31,6 +31,8 @@ class TeamUpdate(BaseModel):
 
 class TeamMemberAssignRequest(BaseModel):
     user_id: UUID
+    # Move the executive's active customers, open leads and scheduled follow-ups with them.
+    transfer_records: bool = True
 
 
 class TeamSummary(BaseModel):

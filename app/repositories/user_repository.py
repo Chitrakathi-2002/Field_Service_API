@@ -4,7 +4,7 @@ from uuid import UUID
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.user import User, UserRole
+from app.models.user import User, UserRole, UserStatus
 from app.repositories.base import paginate_query
 
 
@@ -33,8 +33,11 @@ class UserRepository:
         team_id: UUID | None = None,
         is_active: bool | None = None,
         search: str | None = None,
+        status: UserStatus | None = None,
     ) -> tuple[list[User], int]:
         query = select(User).order_by(User.created_at.desc())
+        if status is not None:
+            query = query.where(User.status == status)
         if role is not None:
             query = query.where(User.role == role)
         if team_id is not None:
@@ -43,11 +46,13 @@ class UserRepository:
             query = query.where(User.is_active == is_active)
         if search:
             term = f"%{search.strip()}%"
-            query = query.where(or_(User.name.ilike(term), User.email.ilike(term)))
+            query = query.where(
+                or_(User.name.ilike(term), User.email.ilike(term), User.mobile.ilike(term))
+            )
         return await paginate_query(self.session, query, page=page, page_size=page_size)
 
     async def count_by_role(self, role: UserRole | None = None, *, active_only: bool = True) -> int:
-        query = select(func.count(User.id))
+        query = select(func.count(User.id)).where(User.status == UserStatus.ACTIVE)
         if role is not None:
             query = query.where(User.role == role)
         if active_only:
@@ -66,3 +71,13 @@ class UserRepository:
     async def update_password_hash(self, user: User, password_hash: str) -> None:
         user.password_hash = password_hash
         await self.session.flush()
+
+    async def count_active_admins(self, *, exclude_user_id: UUID | None = None) -> int:
+        query = select(func.count(User.id)).where(
+            User.role == UserRole.SALES_ADMINISTRATOR,
+            User.is_active.is_(True),
+            User.status == UserStatus.ACTIVE,
+        )
+        if exclude_user_id is not None:
+            query = query.where(User.id != exclude_user_id)
+        return int((await self.session.execute(query)).scalar_one())

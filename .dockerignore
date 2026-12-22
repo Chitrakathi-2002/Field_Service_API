@@ -1,0 +1,21 @@
+# Keep the build context small and secrets out of images.
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+.venv
+venv
+env
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+.mypy_cache
+*.egg-info
+backups
+infrastructure/monitoring
+docker-compose*.yml
+*.md
+!README.md
+database_schema.sql

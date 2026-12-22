@@ -209,3 +209,14 @@ def downgrade() -> None:
     op.drop_table("visits")
     op.drop_table("customers")
     op.drop_table("products")
+    for enum_name in (
+        "trial_status",
+        "lead_status",
+        "follow_up_status",
+        "follow_up_type",
+        "visit_status",
+        "risk_level",
+        "customer_segment",
+        "product_category",
+    ):
+        sa.Enum(name=enum_name).drop(op.get_bind(), checkfirst=True)

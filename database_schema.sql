@@ -12,6 +12,13 @@
 --                        complaints, complaint_media, complaint_comments
 --   [PLANNED - Phase 5]  dealers, dealer_achievements, market_intel, eod_reports,
 --                        sales_targets, sales_configs, notifications
+-- NOTE (M1): this file predates migration 0004_m1_foundation and is NOT kept in
+-- sync. Use `alembic upgrade head` on an empty database (or `pg_dump --schema-only`
+-- of one) for the real schema. M1 added: users.status / approved_by / approved_at /
+-- rejection_reason / failed_login_attempts / locked_until / password_changed_at,
+-- tables refresh_tokens, password_reset_tokens, team_assignment_history,
+-- customers.archived_at, payment_status 'partial', RESTRICT on customer FKs from
+-- invoices/payments/complaints, and indexes on all foreign-key columns.
 -- ============================================================================
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";

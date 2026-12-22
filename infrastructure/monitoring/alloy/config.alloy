@@ -1,0 +1,60 @@
+// Ships logs of this compose project's containers (label com.docker.compose.project=salesapp)
+// to Loki. Application lines are JSON: level becomes a label; request_id/job_id become
+// structured metadata, so a request can be followed across api and worker:
+//   {project="salesapp"} | request_id="req_..."
+
+discovery.docker "salesapp" {
+  host = "unix:///var/run/docker.sock"
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project=salesapp"]
+  }
+}
+
+discovery.relabel "salesapp" {
+  targets = []
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "compose_service"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    target_label  = "project"
+  }
+}
+
+loki.source.docker "salesapp" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.salesapp.targets
+  relabel_rules = discovery.relabel.salesapp.rules
+  forward_to    = [loki.process.app.receiver]
+}
+
+loki.process "app" {
+  stage.json {
+    expressions = {
+      level      = "level",
+      request_id = "request_id",
+      job_id     = "job_id",
+    }
+  }
+  stage.labels {
+    values = { level = "" }
+  }
+  stage.structured_metadata {
+    values = { request_id = "", job_id = "" }
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

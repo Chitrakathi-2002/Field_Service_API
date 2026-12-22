@@ -1,0 +1,128 @@
+# Development overrides, loaded automatically by `docker compose` (not when -f is used).
+#
+# Adds: dev image with tests, live reload of app code, Mailpit (catches all outgoing email),
+# the database port on localhost, Adminer (profile `tools`) and the infrastructure test runner
+# (profile `test`). Every published port binds to 127.0.0.1 only.
+
+x-dev-build: &dev-build
+  context: .
+  dockerfile: infrastructure/docker/Dockerfile
+  target: dev
+
+x-dev-mail: &dev-mail
+  SMTP_HOST: mailpit
+  SMTP_PORT: "1025"
+  SMTP_STARTTLS: "false"
+  SMTP_FROM_EMAIL: no-reply@field-service.local
+  SMTP_USERNAME: ""
+  SMTP_PASSWORD: ""
+
+services:
+  db:
+    networks: [backend, edge]
+    ports:
+      - "127.0.0.1:${DB_HOST_PORT:-5432}:5432"   # for local tools (psql, DBeaver); localhost only
+
+  migrate:
+    build: *dev-build
+    image: field-service-api:dev
+
+  api:
+    build: *dev-build
+    image: field-service-api:dev
+    command:
+      - uvicorn
+      - app.main:app
+      - --host=0.0.0.0
+      - --port=8000
+      - --no-access-log
+      - --reload
+      - --reload-dir=/app/app
+    environment:
+      <<: *dev-mail
+      WATCHFILES_FORCE_POLLING: "true"   # file events do not cross Windows bind mounts
+    volumes:
+      - ./app:/app/app:ro
+      - ./alembic:/app/alembic:ro
+      - ./scripts:/app/scripts:ro
+      - ./tests:/app/tests:ro
+    depends_on:
+      mailpit: { condition: service_healthy }
+
+  worker:
+    build: *dev-build
+    image: field-service-api:dev
+    # Restart the worker when app code changes.
+    command: ["watchfiles", "--filter", "python", "python -m app.worker", "/app/app"]
+    environment:
+      <<: *dev-mail
+      WATCHFILES_FORCE_POLLING: "true"
+    volumes:
+      - ./app:/app/app:ro
+    depends_on:
+      mailpit: { condition: service_healthy }
+
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    container_name: field-service-mailpit
+    environment:
+      MP_MAX_MESSAGES: "500"
+    ports:
+      - "127.0.0.1:${MAILPIT_HOST_PORT:-8025}:8025"   # web UI: http://localhost:8025
+    networks: [backend, edge]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { memory: 128m }
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  adminer:
+    image: adminer:6.3.2
+    container_name: field-service-adminer
+    profiles: [tools]
+    environment:
+      ADMINER_DEFAULT_SERVER: db
+    ports:
+      - "127.0.0.1:${ADMINER_HOST_PORT:-8081}:8080"
+    networks: [backend, edge]
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  infra-tests:
+    build:
+      <<: *dev-build
+      target: infratest
+    image: field-service-api:infratest
+    container_name: field-service-infra-tests
+    profiles: [test]
+    command: ["pytest", "tests/infrastructure", "-v", "-rs"]
+    environment:
+      INFRA_BASE_URL: http://api:8000
+      MAILPIT_URL: http://mailpit:8025
+      PROMETHEUS_URL: http://prometheus:9090
+      GRAFANA_URL: http://grafana:3000
+      LOKI_URL: http://loki:3100
+      GRAFANA_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GRAFANA_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+      COMPOSE_PROJECT: salesapp
+      # Seeded by `python -m scripts.seed_dev` (development only).
+      INFRA_ADMIN_EMAIL: admin@fieldservice.com
+      INFRA_ADMIN_PASSWORD: Admin@123
+      INFRA_EXEC_EMAIL: exec@fieldservice.com
+      INFRA_EXEC_PASSWORD: Exec@123
+    volumes:
+      - ./tests:/app/tests:ro
+      # Lets the tests restart/stop the db container (recovery and persistence tests).
+      - /var/run/docker.sock:/var/run/docker.sock
+    user: root
+    networks: [backend, edge, observability]
+    depends_on:
+      api: { condition: service_healthy }
+      worker: { condition: service_healthy }
+      mailpit: { condition: service_healthy }

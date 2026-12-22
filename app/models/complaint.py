@@ -33,7 +33,7 @@ class Complaint(UUIDTimestampMixin, Base):
     complaint_number: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
     customer_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("customers.id", ondelete="CASCADE"),
+        ForeignKey("customers.id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
     )

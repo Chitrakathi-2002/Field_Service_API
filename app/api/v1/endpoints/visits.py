@@ -67,14 +67,19 @@ async def update_visit_status(
     )
 
 
-@router.get("/follow-ups", response_model=ApiResponse[list[FollowUpSummary]])
+@router.get("/follow-ups", response_model=PaginatedResponse[FollowUpSummary])
 async def list_follow_ups(
     customer_id: UUID | None = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> ApiResponse[list[FollowUpSummary]]:
-    return ApiResponse(
-        data=await FieldOpsService(db).list_follow_ups(actor=actor, customer_id=customer_id)
+) -> PaginatedResponse[FollowUpSummary]:
+    items, total = await FieldOpsService(db).list_follow_ups(
+        actor=actor, customer_id=customer_id, page=page, page_size=page_size
+    )
+    return PaginatedResponse(
+        data=items, meta=PaginationMeta(page=page, page_size=page_size, total=total)
     )
 
 

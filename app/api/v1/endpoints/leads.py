@@ -7,7 +7,7 @@ from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models.lead import LeadStatus
 from app.models.user import User
-from app.schemas.common import ApiResponse
+from app.schemas.common import ApiResponse, PaginatedResponse, PaginationMeta
 from app.schemas.field_ops import (
     LeadCreate,
     LeadStatusUpdate,
@@ -20,13 +20,20 @@ from app.services.field_ops_service import FieldOpsService
 router = APIRouter(tags=["Leads & Sample Trials"])
 
 
-@router.get("/leads", response_model=ApiResponse[list[LeadSummary]])
+@router.get("/leads", response_model=PaginatedResponse[LeadSummary])
 async def list_leads(
     status_filter: LeadStatus | None = Query(None, alias="status"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> ApiResponse[list[LeadSummary]]:
-    return ApiResponse(data=await FieldOpsService(db).list_leads(actor=actor, status=status_filter))
+) -> PaginatedResponse[LeadSummary]:
+    items, total = await FieldOpsService(db).list_leads(
+        actor=actor, status=status_filter, page=page, page_size=page_size
+    )
+    return PaginatedResponse(
+        data=items, meta=PaginationMeta(page=page, page_size=page_size, total=total)
+    )
 
 
 @router.post("/leads", response_model=ApiResponse[LeadSummary], status_code=status.HTTP_201_CREATED)
@@ -52,12 +59,19 @@ async def update_lead_status(
     )
 
 
-@router.get("/sample-trials", response_model=ApiResponse[list[SampleTrialSummary]])
+@router.get("/sample-trials", response_model=PaginatedResponse[SampleTrialSummary])
 async def list_sample_trials(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> ApiResponse[list[SampleTrialSummary]]:
-    return ApiResponse(data=await FieldOpsService(db).list_sample_trials(actor=actor))
+) -> PaginatedResponse[SampleTrialSummary]:
+    items, total = await FieldOpsService(db).list_sample_trials(
+        actor=actor, page=page, page_size=page_size
+    )
+    return PaginatedResponse(
+        data=items, meta=PaginationMeta(page=page, page_size=page_size, total=total)
+    )
 
 
 @router.post(
