@@ -7,5 +7,5 @@ $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..\..")
 $p = @("--profile", "test")
 if ($Monitoring) { $p = @("--profile", "monitoring", "--profile", "test") }
-docker compose @p run --rm --build infra-tests
+docker compose --env-file ..\.env @p run --rm --build infra-tests
 exit $LASTEXITCODE

@@ -2,7 +2,7 @@
 
 This guide explains how to set up, connect **Supabase PostgreSQL**, seed, run, and troubleshoot the **Field Service API** (Python / FastAPI) with **expected command outputs** at every step.
 
-> **Recommended: run everything in Docker.** `docker compose up -d --build` starts PostgreSQL, migrations, the API, the background worker and Mailpit; see **[INFRASTRUCTURE.md](INFRASTRUCTURE.md)** for commands, health, logs, monitoring and tests. The steps below run the API directly on your machine instead. Note that background jobs (e.g. password-reset emails) need the worker: `python -m app.worker`.
+> **Recommended: run everything in Docker.** `docker compose --env-file ../.env up -d --build` starts PostgreSQL, migrations, the API, the background worker and Mailpit; see **[INFRASTRUCTURE.md](INFRASTRUCTURE.md)** for commands, health, logs, monitoring and tests. The steps below run the API directly on your machine instead. Note that background jobs (e.g. password-reset emails) need the worker: `python -m app.worker`.
 
 ---
 
@@ -11,7 +11,7 @@ This guide explains how to set up, connect **Supabase PostgreSQL**, seed, run, a
 - **Python 3.11+** (tested with Python 3.14)
 - **Supabase Project** (PostgreSQL database) — *or SQLite (`aiosqlite`) for offline local testing*
 
-> **Security Rule:** All Supabase database credentials (`DATABASE_URL`) and storage keys must stay **only** in `Field_Service_API/.env`. Never place Supabase URLs or keys in `Field_Service_App`.
+> **Security Rule:** Keep database credentials, JWT secrets, SMTP passwords, and storage keys in the shared workspace-root `.env`. The Flutter launcher forwards only `API_BASE_URL`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `APP_ENV`; never add backend secrets to the Flutter build.
 
 ---
 
@@ -29,15 +29,15 @@ python -m venv .venv
 Successfully installed fastapi-... sqlalchemy-... asyncpg-... alembic-... field-service-api-0.1.0
 ```
 
-### Step 2: Create `.env` from `.env.example`
+### Step 2: Create the shared workspace `.env` from `.env.example`
 ```powershell
-Copy-Item .env.example .env
+Copy-Item .env.example ..\.env
 ```
 
-### Step 3: Configure Database in `.env`
+### Step 3: Configure Database in the shared `.env`
 
 - **Option A — Supabase PostgreSQL (Recommended):**
-  In your Supabase Dashboard → **Project Settings → Database → Connection string (URI)**, copy your host/password and set `DATABASE_URL` in `.env` using `postgresql+asyncpg://`:
+  In your Supabase Dashboard → **Project Settings → Database → Connection string (URI)**, copy your host/password and set `DATABASE_URL` in `..\.env` using `postgresql+asyncpg://`:
   ```env
   APP_ENV=development
   DATABASE_URL=postgresql+asyncpg://postgres:<YOUR_DB_PASSWORD>@db.<YOUR_PROJECT_REF>.supabase.co:5432/postgres
@@ -49,7 +49,7 @@ Copy-Item .env.example .env
   DATABASE_URL=sqlite+aiosqlite:///./field_service_dev.db
   ```
 
-### Step 4: Configure CORS in `.env` (Required for Flutter Web / Chrome)
+### Step 4: Configure CORS in the shared `.env` (Required for Flutter Web / Chrome)
 ```env
 CORS_ORIGINS=http://localhost:8080,http://127.0.0.1:8080,http://localhost:3000
 ```

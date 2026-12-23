@@ -8,10 +8,10 @@ $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..\..")
 if ($Postgres) {
     foreach ($d in "field_service_test", "field_service_test_migrations") {
-        docker compose exec -T db sh -c "psql -U `"`$POSTGRES_USER`" -d postgres -tAc `"select 1 from pg_database where datname='$d'`" | grep -q 1 || createdb -U `"`$POSTGRES_USER`" $d"
+        docker compose --env-file ..\.env exec -T db sh -c "psql -U `"`$POSTGRES_USER`" -d postgres -tAc `"select 1 from pg_database where datname='$d'`" | grep -q 1 || createdb -U `"`$POSTGRES_USER`" $d"
     }
-    docker compose exec -T api sh -c 'export TEST_DATABASE_URL="${DATABASE_URL%/*}/field_service_test" TEST_MIGRATIONS_DATABASE_URL="${DATABASE_URL%/*}/field_service_test_migrations"; pytest -v'
+    docker compose --env-file ..\.env exec -T api sh -c 'export TEST_DATABASE_URL="${DATABASE_URL%/*}/field_service_test" TEST_MIGRATIONS_DATABASE_URL="${DATABASE_URL%/*}/field_service_test_migrations"; pytest -v'
 } else {
-    docker compose exec -T api pytest -v
+    docker compose --env-file ..\.env exec -T api pytest -v
 }
 exit $LASTEXITCODE

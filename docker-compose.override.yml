@@ -1,4 +1,4 @@
-# Development overrides, loaded automatically by `docker compose` (not when -f is used).
+# Development overrides, loaded automatically by `docker compose --env-file ../.env` (not when -f is used).
 #
 # Adds: dev image with tests, live reload of app code, Mailpit (catches all outgoing email),
 # the database port on localhost, Adminer (profile `tools`) and the infrastructure test runner

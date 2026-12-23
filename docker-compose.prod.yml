@@ -1,6 +1,6 @@
 # Production overlay. Use explicitly (the dev override is then NOT loaded):
 #
-#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#   docker compose --env-file ../.env -f docker-compose.yml -f docker-compose.prod.yml up -d
 #
 # Differences from development:
 # * The database is managed PostgreSQL (India region, per the hosting decision), so the local

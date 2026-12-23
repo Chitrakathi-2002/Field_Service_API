@@ -8,4 +8,4 @@ cd "$(dirname "$0")/../.."
 PROFILES="--profile test"
 [ "${1:-}" = "monitoring" ] && PROFILES="--profile monitoring --profile test"
 # shellcheck disable=SC2086
-docker compose $PROFILES run --rm --build infra-tests
+docker compose --env-file ../.env $PROFILES run --rm --build infra-tests

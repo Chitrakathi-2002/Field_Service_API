@@ -9,12 +9,12 @@ It acts as the **central application brain**, owning all authentication, Role-Ba
 ## 0. Quick start (Docker)
 
 ```bash
-cp .env.example .env              # set POSTGRES_PASSWORD, JWT_SECRET_KEY, GRAFANA_ADMIN_PASSWORD
-docker compose up -d --build      # db, migrate, api, worker (+ Mailpit in development)
-docker compose ps                 # all healthy
-docker compose exec api python -m scripts.seed_dev      # development accounts
-docker compose exec api pytest -v                       # tests
-docker compose --profile monitoring up -d               # Prometheus, Grafana, Loki
+cp .env.example ../.env          # workspace root; set POSTGRES_PASSWORD, JWT_SECRET_KEY, GRAFANA_ADMIN_PASSWORD
+docker compose --env-file ../.env up -d --build      # db, migrate, api, worker (+ Mailpit in development)
+docker compose --env-file ../.env ps                 # all healthy
+docker compose --env-file ../.env exec api python -m scripts.seed_dev      # development accounts
+docker compose --env-file ../.env exec api pytest -v                       # tests
+docker compose --env-file ../.env --profile monitoring up -d               # Prometheus, Grafana, Loki
 ```
 
 API docs: http://localhost:8000/docs · Mail: http://localhost:8025 · Grafana: http://localhost:3000.

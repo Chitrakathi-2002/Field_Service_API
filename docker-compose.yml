@@ -1,13 +1,13 @@
 # Field Service API: container stack.
 #
-#   docker compose up -d --build                      core: db, migrate, api, worker (+ dev extras
+#   docker compose --env-file ../.env up -d --build   core: db, migrate, api, worker (+ dev extras
 #                                                     from docker-compose.override.yml)
-#   docker compose --profile monitoring up -d         + Prometheus, Grafana, Loki, Alloy, exporters
-#   docker compose --profile tools up -d adminer      + Adminer database browser (dev)
+#   docker compose --env-file ../.env --profile monitoring up -d    + monitoring stack
+#   docker compose --env-file ../.env --profile tools up -d adminer + Adminer database browser (dev)
 #
 # This file is the production-shaped base. docker-compose.override.yml (loaded automatically)
 # adds development conveniences; docker-compose.prod.yml hardens it for servers.
-# Configuration comes from .env (copy .env.example). Nothing here deletes volumes.
+# Configuration comes from the workspace-root ../.env (copy .env.example there). Nothing here deletes volumes.
 
 name: salesapp
 

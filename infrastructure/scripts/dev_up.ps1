@@ -4,13 +4,13 @@
 param([switch]$Monitoring)
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..\..")
-if (-not (Test-Path .env)) { throw "Missing .env: copy .env.example to .env and fill in the blanks" }
+if (-not (Test-Path ..\.env)) { throw "Missing shared workspace .env: copy .env.example to the workspace root and fill in the blanks" }
 $profileArgs = @()
 if ($Monitoring) { $profileArgs = @("--profile", "monitoring") }
-docker compose @profileArgs up -d --build --wait --wait-timeout 180
-if ($LASTEXITCODE -ne 0) { docker compose @profileArgs ps; throw "Some services did not become healthy. See: docker compose logs <service>" }
-docker compose @profileArgs ps
-$port = ((Select-String -Path .env -Pattern '^API_HOST_PORT=(\d+)').Matches.Groups[1].Value)
+docker compose --env-file ..\.env @profileArgs up -d --build --wait --wait-timeout 180
+if ($LASTEXITCODE -ne 0) { docker compose --env-file ..\.env @profileArgs ps; throw "Some services did not become healthy. See: docker compose --env-file ..\.env logs <service>" }
+docker compose --env-file ..\.env @profileArgs ps
+$port = ((Select-String -Path ..\.env -Pattern '^API_HOST_PORT=(\d+)').Matches.Groups[1].Value)
 if (-not $port) { $port = "8000" }
 Write-Host ""
 Write-Host "API          http://localhost:$port/docs"

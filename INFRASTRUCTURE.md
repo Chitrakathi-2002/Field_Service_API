@@ -11,11 +11,11 @@ All containers belong to the Docker Compose project **`salesapp`**, set by `name
 Prerequisites: Docker Desktop, or Docker Engine with Compose v2.24 or later.
 
 ```bash
-cp .env.example .env          # Windows: Copy-Item .env.example .env
-# Edit .env: POSTGRES_PASSWORD, JWT_SECRET_KEY, GRAFANA_ADMIN_PASSWORD (and DATABASE_URL for host tools)
+cp .env.example ../.env          # Windows: Copy-Item .env.example ..\.env
+# Edit the workspace-root .env: POSTGRES_PASSWORD, JWT_SECRET_KEY, GRAFANA_ADMIN_PASSWORD (and DATABASE_URL for host tools)
 
-docker compose up -d --build  # db -> migrate -> api + worker, plus mailpit (dev)
-docker compose ps             # every service should be "healthy"; migrate "Exited (0)"
+docker compose --env-file ../.env up -d --build  # db -> migrate -> api + worker, plus mailpit (dev)
+docker compose --env-file ../.env ps             # every service should be "healthy"; migrate "Exited (0)"
 ```
 
 These scripts do the same and wait until everything is healthy:
@@ -31,7 +31,7 @@ These scripts do the same and wait until everything is healthy:
 | Prometheus (`--profile monitoring`) | http://localhost:9090 |
 | Adminer (`--profile tools`) | http://localhost:8081 (server `db`) |
 
-Development accounts come from `docker compose exec api python -m scripts.seed_dev`, which refuses to run in production:
+Development accounts come from `docker compose --env-file ../.env exec api python -m scripts.seed_dev`, which refuses to run in production:
 - `admin@fieldservice.com` / `Admin@123`
 - `supervisor@fieldservice.com` / `Supervisor@123`
 - `exec@fieldservice.com` / `Exec@123`
@@ -102,7 +102,7 @@ Future work (follow-up reminders, daily and weekly summaries, AI insights) is ad
 - `salesapp_edge` carries published ports and outbound SMTP.
 - `salesapp_observability` is for the monitoring stack.
 
-**Volumes:** `salesapp_postgres_data`, `salesapp_prometheus_data`, `salesapp_grafana_data`, `salesapp_loki_data`, `salesapp_alloy_data`. They survive `docker compose down`; only `down -v` deletes them, and no script here does that.
+**Volumes:** `salesapp_postgres_data`, `salesapp_prometheus_data`, `salesapp_grafana_data`, `salesapp_loki_data`, `salesapp_alloy_data`. They survive `docker compose --env-file ../.env down`; only `down -v` deletes them, and no script here does that.
 
 ### Files
 
@@ -133,25 +133,25 @@ Field_Service_API/
 ## 3. Everyday commands
 
 ```bash
-docker compose up -d --build                 # start / apply code or config changes
-docker compose ps                            # status and health of every container
-docker compose logs -f                       # all logs
-docker compose logs -f api                   # one service: api | worker | db | migrate | mailpit
-docker compose logs --tail=200 -f worker     # last 200 lines, then follow
-docker compose restart api                   # restart one service (or all: docker compose restart)
-docker compose down                          # stop and remove containers; ALL DATA IS KEPT
+docker compose --env-file ../.env up -d --build                 # start / apply code or config changes
+docker compose --env-file ../.env ps                            # status and health of every container
+docker compose --env-file ../.env logs -f                       # all logs
+docker compose --env-file ../.env logs -f api                   # one service: api | worker | db | migrate | mailpit
+docker compose --env-file ../.env logs --tail=200 -f worker     # last 200 lines, then follow
+docker compose --env-file ../.env restart api                   # restart one service (or all: docker compose --env-file ../.env restart)
+docker compose --env-file ../.env down                          # stop and remove containers; ALL DATA IS KEPT
 
-docker compose --profile monitoring up -d    # add the monitoring stack
-docker compose --profile monitoring down     # stop everything including monitoring (data kept)
-docker compose --profile tools up -d adminer # database browser
+docker compose --env-file ../.env --profile monitoring up -d    # add the monitoring stack
+docker compose --env-file ../.env --profile monitoring down     # stop everything including monitoring (data kept)
+docker compose --env-file ../.env --profile tools up -d adminer # database browser
 
-docker compose exec api alembic current      # migration state (migrate applies upgrades on start)
-docker compose exec api alembic upgrade head # apply migrations manually (same as migrate service)
-docker compose exec api python -m scripts.seed_dev   # development accounts
-docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'   # SQL shell
+docker compose --env-file ../.env exec api alembic current      # migration state (migrate applies upgrades on start)
+docker compose --env-file ../.env exec api alembic upgrade head # apply migrations manually (same as migrate service)
+docker compose --env-file ../.env exec api python -m scripts.seed_dev   # development accounts
+docker compose --env-file ../.env exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'   # SQL shell
 ```
 
-In development the API reloads on code changes and the worker restarts on code changes. After changing `requirements*.txt`, the Dockerfile or migrations, rebuild with `docker compose up -d --build`.
+In development the API reloads on code changes and the worker restarts on code changes. After changing `requirements*.txt`, the Dockerfile or migrations, rebuild with `docker compose --env-file ../.env up -d --build`.
 
 ---
 
@@ -180,7 +180,7 @@ Every application line is one JSON object:
 - **Request ids:** every response carries `X-Request-ID`, and error bodies include it. Jobs created by a request keep it as their `correlation_id`, and worker log lines for that job carry the same `request_id`. Paste one into the dashboard's "Follow one request id" panel, or use:
   - Loki: `{project="salesapp"} | request_id="req_…"`
   - the jobs API: `GET /api/v1/system/jobs?correlation_id=req_…`
-  - plain Docker: `docker compose logs api worker | findstr req_…` (`grep` on Linux)
+  - plain Docker: `docker compose --env-file ../.env logs api worker | findstr req_…` (`grep` on Linux)
 - **Access log:** one line per request, with method, **route template** (for example `/customers/{customer_id}`, so record ids and query strings never appear), status and duration. Requests over `SLOW_REQUEST_MS` are logged as WARNING and 5xx responses as ERROR.
 - **Security events:** WARNING lines with `event` set to `auth.login_failed`, `auth.locked`, `auth.token_reuse` or `security.denied`, the last with codes such as `IDOR_DENIED` and `RATE_LIMITED`.
 - **Errors:** `db.unavailable`, `db.error`, `db.integrity_error` and `app.unhandled`, each with a stack trace.
@@ -221,7 +221,7 @@ These endpoints are admin-only:
 
 | Command | What it runs |
 |---|---|
-| `docker compose exec api pytest -v` | Unit and integration suite on in-memory SQLite: auth, RBAC, scope isolation, jobs, scheduler, health, redaction |
+| `docker compose --env-file ../.env exec api pytest -v` | Unit and integration suite on in-memory SQLite: auth, RBAC, scope isolation, jobs, scheduler, health, redaction |
 | `sh infrastructure/scripts/test_backend.sh postgres` (or `test_backend.ps1 -Postgres`) | The same suite on PostgreSQL, plus the migration round trip (upgrade, no-drift check, downgrade, upgrade). It uses the disposable databases `field_service_test` and `field_service_test_migrations` in the stack's db. The suite refuses any database whose name lacks "test". |
 | `sh infrastructure/scripts/test_infra.sh [monitoring]` (or `test_infra.ps1 [-Monitoring]`) | Infrastructure tests against the running stack (below) |
 
@@ -249,24 +249,24 @@ The infrastructure tests restart and stop the **development** database. Do not p
 - **Migrations:** the `migrate` service runs `alembic upgrade head` on every `up`, and `api` and `worker` start only after it succeeds. It never downgrades, resets or seeds. Create a new migration with:
 
   ```bash
-  docker compose exec api alembic revision -m "describe change"
+  docker compose --env-file ../.env exec api alembic revision -m "describe change"
   ```
 
-  This needs the dev bind-mount; on Windows, write the file in `alembic/versions/` directly. Then run `docker compose up -d` to apply it.
+  This needs the dev bind-mount; on Windows, write the file in `alembic/versions/` directly. Then run `docker compose --env-file ../.env up -d` to apply it.
 - **Backup:** run `powershell -File infrastructure\scripts\backup_db.ps1` or `sh infrastructure/scripts/backup_db.sh`. This writes `backups/<db>_<UTC>.dump` (pg_dump custom format, verified readable) into a gitignored folder. Copy backups off the machine.
 - **Restore:** run `restore_db.ps1 <file>` or `restore_db.sh <file>`. It is **destructive** and asks you to type the database name. It stops api and worker, restores in one transaction, then starts them again.
-- **Never:** `docker compose down -v`, `docker volume rm salesapp_postgres_data`, or `alembic downgrade` against real data.
+- **Never:** `docker compose --env-file ../.env down -v`, `docker volume rm salesapp_postgres_data`, or `alembic downgrade` against real data.
 
 ---
 
 ## 7. Configuration and secrets
 
-- All settings come from `.env`, which is gitignored; `.env.example` documents every variable. Compose passes each service only the variables it needs. Images contain no secrets, and `.dockerignore` excludes `.env`.
+- All settings come from the local workspace-root `.env`; `.env.example` documents every variable. Compose passes each service only the variables it needs. Images contain no secrets, and `.dockerignore` excludes `.env`.
 - `POSTGRES_PASSWORD` takes effect only when the volume is first created. With an existing volume it must match that volume's password.
 - **Rotating secrets:**
-  - **JWT_SECRET_KEY:** change it in `.env`, then `docker compose up -d`. Every session ends and users sign in again.
-  - **Database password:** run `ALTER USER postgres PASSWORD '…';` in psql, update `POSTGRES_PASSWORD` and `DATABASE_URL` in `.env`, then `docker compose up -d`.
-  - **SMTP and Grafana:** update `.env`, then `docker compose up -d`. For Grafana, change the password in the UI too, because it is stored in `grafana_data` after the first start.
+  - **JWT_SECRET_KEY:** change it in the workspace-root `.env`, then `docker compose --env-file ../.env up -d`. Every session ends and users sign in again.
+  - **Database password:** run `ALTER USER postgres PASSWORD '…';` in psql, update `POSTGRES_PASSWORD` and `DATABASE_URL` in the workspace-root `.env`, then `docker compose --env-file ../.env up -d`.
+  - **SMTP and Grafana:** update the workspace-root `.env`, then `docker compose --env-file ../.env up -d`. For Grafana, change the password in the UI too, because it is stored in `grafana_data` after the first start.
 - **Containers:**
   - The api, worker and migrate containers run as a non-root user (uid 10001), with a read-only root filesystem, `no-new-privileges` and all Linux capabilities dropped. `/tmp` is a small tmpfs.
   - Memory limits are set per service.
@@ -293,7 +293,7 @@ Paste the result into `requirements.txt`; the dev extras go in `requirements-dev
 Run production with:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+docker compose --env-file ../.env -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
 The dev override is not loaded when `-f` is given. The production overlay:
@@ -304,7 +304,7 @@ The dev override is not loaded when `-f` is given. The production overlay:
 - unpublishes Prometheus, and binds Grafana to localhost (reach it over an SSH tunnel or VPN);
 - expects postgres-exporter to use a read-only role with `pg_monitor`.
 
-Checked: `docker compose -f docker-compose.yml -f docker-compose.prod.yml config` validates. The `runtime` image builds and runs as uid 10001 with a read-only filesystem, and the worker exits cleanly with code 0 on SIGTERM. **Not yet built:** a full production deployment, the reverse proxy and a backup schedule. Those belong to the hosting milestone.
+Checked: `docker compose --env-file ../.env -f docker-compose.yml -f docker-compose.prod.yml config` validates. The `runtime` image builds and runs as uid 10001 with a read-only filesystem, and the worker exits cleanly with code 0 on SIGTERM. **Not yet built:** a full production deployment, the reverse proxy and a backup schedule. Those belong to the hosting milestone.
 
 | Topic | Recommendation |
 |---|---|
@@ -323,16 +323,16 @@ Checked: `docker compose -f docker-compose.yml -f docker-compose.prod.yml config
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `Bind for 127.0.0.1:8000 failed: port is already allocated` | Another stack (for example peedhee's kong) uses 8000 | Set `API_HOST_PORT=8010` in `.env`, then `docker compose up -d` |
+| `Bind for 127.0.0.1:8000 failed: port is already allocated` | Another stack (for example peedhee's kong) uses 8000 | Set `API_HOST_PORT=8010` in the workspace-root `.env`, then `docker compose --env-file ../.env up -d` |
 | Same error for 5432, 3000 or 9090 | Port in use | Change `DB_HOST_PORT`, `GRAFANA_HOST_PORT` or `PROMETHEUS_HOST_PORT` |
-| `migrate` exits 1: `password authentication failed` | `POSTGRES_PASSWORD` differs from the one the existing volume was created with | Put the original password in `.env`, or change it inside the database (§7) |
-| `required variable POSTGRES_PASSWORD is missing` | `.env` is missing or incomplete | `cp .env.example .env` and fill it in |
-| `api` stays `starting` or `unhealthy` | Ready returns 503 | `curl localhost:8000/api/v1/health/ready`: `database: unreachable` means check `docker compose logs db`; `migrations: pending` means check `docker compose logs migrate` |
-| `worker` unhealthy, readiness says `worker: stale` | Worker loop stuck or the database is down | `docker compose logs --tail=100 worker`, look for `db.unavailable` |
+| `migrate` exits 1: `password authentication failed` | `POSTGRES_PASSWORD` differs from the one the existing volume was created with | Put the original password in the workspace-root `.env`, or change it inside the database (§7) |
+| `required variable POSTGRES_PASSWORD is missing` | Shared `.env` is missing or incomplete | `cp .env.example ../.env` and fill it in |
+| `api` stays `starting` or `unhealthy` | Ready returns 503 | `curl localhost:8000/api/v1/health/ready`: `database: unreachable` means check `docker compose --env-file ../.env logs db`; `migrations: pending` means check `docker compose --env-file ../.env logs migrate` |
+| `worker` unhealthy, readiness says `worker: stale` | Worker loop stuck or the database is down | `docker compose --env-file ../.env logs --tail=100 worker`, look for `db.unavailable` |
 | A job stuck `retrying` or `dead` | The handler keeps failing | `GET /api/v1/system/jobs?status=dead` shows `last_error`. Follow the job's `request_id` in the logs. |
 | No email arrives (dev) | | Open http://localhost:8025. Look for `SMTP not configured` in the worker logs. |
 | Grafana panels empty | Monitoring profile started before the api and worker produced data, or a target is down | Prometheus → Status → Targets. Dashboard "Scrape targets" panel. |
-| Container CPU and memory panels empty | cAdvisor cannot read cgroups on this host | Process-memory panels still work. Check `docker compose logs cadvisor`. |
+| Container CPU and memory panels empty | cAdvisor cannot read cgroups on this host | Process-memory panels still work. Check `docker compose --env-file ../.env logs cadvisor`. |
 | `docker pull` errors: `TLS handshake timeout`, `server gave HTTP response to HTTPS client` | Network or proxy interfering with Docker Hub (seen on this machine) | Retry. Once images are cached, builds need no registry access. |
-| Code change not picked up (Windows) | File events do not cross bind mounts | Polling is enabled. If needed: `docker compose restart api worker` |
+| Code change not picked up (Windows) | File events do not cross bind mounts | Polling is enabled. If needed: `docker compose --env-file ../.env restart api worker` |
 | Tests refuse to run: `does not contain 'test'` | `TEST_DATABASE_URL` points at a non-disposable database | Use `field_service_test` (`test_backend.* postgres`) |

@@ -9,9 +9,9 @@ set -eu
 cd "$(dirname "$0")/../.."
 if [ "${1:-}" = "postgres" ]; then
   for d in field_service_test field_service_test_migrations; do
-    docker compose exec -T db sh -c "psql -U \"\$POSTGRES_USER\" -d postgres -tAc \"select 1 from pg_database where datname='$d'\" | grep -q 1 || createdb -U \"\$POSTGRES_USER\" $d" < /dev/null
+    docker compose --env-file ../.env exec -T db sh -c "psql -U \"\$POSTGRES_USER\" -d postgres -tAc \"select 1 from pg_database where datname='$d'\" | grep -q 1 || createdb -U \"\$POSTGRES_USER\" $d" < /dev/null
   done
-  docker compose exec -T api sh -c 'export TEST_DATABASE_URL="${DATABASE_URL%/*}/field_service_test" TEST_MIGRATIONS_DATABASE_URL="${DATABASE_URL%/*}/field_service_test_migrations"; pytest -v' < /dev/null
+  docker compose --env-file ../.env exec -T api sh -c 'export TEST_DATABASE_URL="${DATABASE_URL%/*}/field_service_test" TEST_MIGRATIONS_DATABASE_URL="${DATABASE_URL%/*}/field_service_test_migrations"; pytest -v' < /dev/null
 else
-  docker compose exec -T api pytest -v < /dev/null
+  docker compose --env-file ../.env exec -T api pytest -v < /dev/null
 fi

@@ -5,7 +5,7 @@
 #
 # Targets:
 #   runtime   production image: app code + pinned runtime deps, non-root, no tests, no secrets
-#   dev       runtime + test tools + tests (docker compose exec api pytest)
+#   dev       runtime + test tools + tests (docker compose --env-file ../.env exec api pytest)
 #   infratest dev + docker CLI, for the infrastructure test runner only
 #
 # Build context: the Field_Service_API directory (see docker-compose.yml).

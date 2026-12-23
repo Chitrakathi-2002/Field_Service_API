@@ -5,9 +5,9 @@
 set -eu
 cd "$(dirname "$0")/../.."
 mkdir -p backups
-DB_NAME=$(docker compose exec -T db sh -c 'printf %s "$POSTGRES_DB"' < /dev/null)
+DB_NAME=$(docker compose --env-file ../.env exec -T db sh -c 'printf %s "$POSTGRES_DB"' < /dev/null)
 OUT="backups/${DB_NAME}_$(date -u +%Y%m%dT%H%M%SZ).dump"
-docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --no-owner' > "$OUT"
+docker compose --env-file ../.env exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --no-owner' > "$OUT"
 # Verify the archive is readable before reporting success.
-docker compose exec -T db pg_restore --list < "$OUT" > /dev/null
+docker compose --env-file ../.env exec -T db pg_restore --list < "$OUT" > /dev/null
 echo "Backup written: $OUT ($(wc -c < "$OUT") bytes)"
