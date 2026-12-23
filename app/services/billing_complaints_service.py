@@ -213,6 +213,18 @@ class BillingComplaintsService:
             receipt_url=payload.receipt_url,
         )
         self.session.add(claim)
+        await self.session.flush()
+        await self.audit.record(
+            action="EXPENSE_CREATED",
+            entity_type="expense",
+            entity_id=str(claim.id),
+            actor_user_id=actor.id,
+            actor_role=actor.role.value,
+            new_values={"amount": str(claim.amount), "category": claim.category.value},
+        )
+        from app.services.notification_rules import notify_expense_submitted
+
+        await notify_expense_submitted(self.session, claim)
         await self.session.commit()
         return ExpenseClaimSummary.model_validate(claim)
 
@@ -298,6 +310,18 @@ class BillingComplaintsService:
             description=payload.description.strip(),
         )
         self.session.add(complaint)
+        await self.session.flush()
+        await self.audit.record(
+            action="COMPLAINT_CREATED",
+            entity_type="complaint",
+            entity_id=str(complaint.id),
+            actor_user_id=actor.id,
+            actor_role=actor.role.value,
+            new_values={
+                "complaint_number": complaint.complaint_number,
+                "customer_id": str(customer.id),
+            },
+        )
         await self.session.commit()
         refreshed = await self.repo.get_complaint(complaint.id)
         return ComplaintSummary.model_validate(refreshed)
@@ -312,7 +336,17 @@ class BillingComplaintsService:
             actor=actor, owner_id=complaint.user_id, team_id=complaint.team_id
         )
 
+        old_status = complaint.status.value
         complaint.status = payload.status
+        await self.audit.record(
+            action="COMPLAINT_UPDATED",
+            entity_type="complaint",
+            entity_id=str(complaint.id),
+            actor_user_id=actor.id,
+            actor_role=actor.role.value,
+            old_values={"status": old_status},
+            new_values={"status": payload.status.value, "is_escalated": payload.is_escalated},
+        )
         if payload.resolution_notes is not None:
             complaint.resolution_notes = payload.resolution_notes
         if payload.is_escalated is not None:
@@ -338,5 +372,13 @@ class BillingComplaintsService:
             comment=payload.comment.strip(),
         )
         self.session.add(comment)
+        await self.session.flush()
+        await self.audit.record(
+            action="COMPLAINT_COMMENTED",
+            entity_type="complaint",
+            entity_id=str(complaint.id),
+            actor_user_id=actor.id,
+            actor_role=actor.role.value,
+        )
         await self.session.commit()
         return ComplaintCommentSummary.model_validate(comment)

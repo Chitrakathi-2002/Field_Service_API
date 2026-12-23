@@ -84,3 +84,68 @@ async def cleanup(session: AsyncSession, payload: dict[str, Any]) -> None:
     logger.info(
         "Cleanup finished", extra={"deleted": {k: r.rowcount or 0 for k, r in results.items()}}
     )
+
+
+# --------------------------------------------------------------------------- premium automation
+# Thin wrappers: the work lives in app.services.automation so the administrator's "run now"
+# endpoint and the scheduler run identical code.
+async def _run_task(session: AsyncSession, task: str) -> None:
+    from app.services import automation
+
+    result = await automation.run(session, task)
+    logger.info("Automation task finished", extra={"task": task, "result": result})
+
+
+@job("automation.metrics", timeout_seconds=600)
+async def metrics_rollup(session: AsyncSession, payload: dict[str, Any]) -> None:
+    await _run_task(session, "metrics")
+
+
+@job("automation.lead_scores", timeout_seconds=300)
+async def lead_scores(session: AsyncSession, payload: dict[str, Any]) -> None:
+    await _run_task(session, "lead_scores")
+
+
+@job("automation.alerts", timeout_seconds=300)
+async def alerts_evaluate(session: AsyncSession, payload: dict[str, Any]) -> None:
+    await _run_task(session, "alerts")
+
+
+@job("automation.forecast", timeout_seconds=300)
+async def forecast_snapshot(session: AsyncSession, payload: dict[str, Any]) -> None:
+    await _run_task(session, "forecast")
+
+
+@job("automation.routes", timeout_seconds=600)
+async def build_routes(session: AsyncSession, payload: dict[str, Any]) -> None:
+    await _run_task(session, "routes")
+
+
+@job("automation.notify_frequent", timeout_seconds=120)
+async def notify_frequent(session: AsyncSession, payload: dict[str, Any]) -> None:
+    await _run_task(session, "notify_frequent")
+
+
+@job("automation.notify_morning", timeout_seconds=300)
+async def notify_morning(session: AsyncSession, payload: dict[str, Any]) -> None:
+    await _run_task(session, "notify_morning")
+
+
+@job("automation.notify_midmorning", timeout_seconds=300)
+async def notify_midmorning(session: AsyncSession, payload: dict[str, Any]) -> None:
+    await _run_task(session, "notify_midmorning")
+
+
+@job("automation.notify_evening", timeout_seconds=300)
+async def notify_evening(session: AsyncSession, payload: dict[str, Any]) -> None:
+    await _run_task(session, "notify_evening")
+
+
+@job("automation.dispatch", timeout_seconds=120)
+async def dispatch_notifications(session: AsyncSession, payload: dict[str, Any]) -> None:
+    await _run_task(session, "dispatch")
+
+
+@job("automation.retention", timeout_seconds=600)
+async def premium_retention(session: AsyncSession, payload: dict[str, Any]) -> None:
+    await _run_task(session, "retention")

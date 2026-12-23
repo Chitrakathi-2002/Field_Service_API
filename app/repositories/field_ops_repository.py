@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.scope import DataScope
 from app.models.customer import Customer, CustomerSegment, Product
 from app.models.lead import Lead, LeadStatus, SampleTrial
-from app.models.visit import FollowUp, Visit
+from app.models.visit import FollowUp, FollowUpStatus, Visit
 from app.repositories.base import paginate_query
 
 
@@ -96,6 +96,9 @@ class FieldOpsRepository:
         *,
         scope: DataScope,
         customer_id: UUID | None = None,
+        lead_id: UUID | None = None,
+        due: str | None = None,
+        today: date | None = None,
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[FollowUp], int]:
@@ -108,6 +111,18 @@ class FieldOpsRepository:
         )
         if customer_id is not None:
             query = query.where(FollowUp.customer_id == customer_id)
+        if lead_id is not None:
+            query = query.where(FollowUp.lead_id == lead_id)
+        if due and today is not None:
+            open_ = FollowUp.status == FollowUpStatus.SCHEDULED
+            if due == "overdue":
+                query = query.where(open_, FollowUp.scheduled_date < today)
+            elif due == "today":
+                query = query.where(open_, FollowUp.scheduled_date == today)
+            elif due == "upcoming":
+                query = query.where(open_, FollowUp.scheduled_date > today)
+            elif due == "done":
+                query = query.where(FollowUp.status == FollowUpStatus.DONE)
         return await paginate_query(self.session, query, page=page, page_size=page_size)
 
     async def list_leads(
@@ -115,13 +130,23 @@ class FieldOpsRepository:
         *,
         scope: DataScope,
         status: LeadStatus | None = None,
+        band: str | None = None,
+        sort: str = "created",
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[Lead], int]:
-        query = select(Lead).order_by(Lead.created_at.desc())
+        if sort == "score":
+            # Highest score first; closed leads (no score) last.
+            query = select(Lead).order_by(
+                Lead.score.is_(None), Lead.score.desc(), Lead.created_at.desc()
+            )
+        else:
+            query = select(Lead).order_by(Lead.created_at.desc())
         query = scope.apply(query, Lead, owner_field="user_id")
         if status is not None:
             query = query.where(Lead.status == status)
+        if band:
+            query = query.where(Lead.score_band == band)
         return await paginate_query(self.session, query, page=page, page_size=page_size)
 
     async def get_lead(self, lead_id: UUID) -> Lead | None:

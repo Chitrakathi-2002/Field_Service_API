@@ -3,7 +3,7 @@ from decimal import Decimal
 from enum import StrEnum
 from uuid import UUID
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Numeric, String, Uuid
+from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Integer, Numeric, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, UUIDTimestampMixin
@@ -84,4 +84,14 @@ class Customer(UUIDTimestampMixin, Base):
     product_interest: Mapped[str | None] = mapped_column(String(100), nullable=True)
     archived_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
+    )
+    # Geofence: coordinates of the premises and the arrival radius (metres).
+    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    geofence_radius_m: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Duplicate detection: the mobile number in E.164 form (+91XXXXXXXXXX).
+    normalized_mobile: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    # Set when an administrator merges this record into another (this one is then archived).
+    merged_into_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("customers.id", ondelete="SET NULL"), nullable=True
     )

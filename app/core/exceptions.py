@@ -14,10 +14,13 @@ class AppException(Exception):
         message: str,
         code: str = "APP_ERROR",
         status_code: int = status.HTTP_400_BAD_REQUEST,
+        details: dict | None = None,
     ) -> None:
         self.message = message
         self.code = code
         self.status_code = status_code
+        # Optional machine-readable context for the client (e.g. the existing duplicate record).
+        self.details = details
         super().__init__(message)
 
 
@@ -48,24 +51,34 @@ class TooManyAttemptsException(AppException):
 
 
 class ConflictException(AppException):
-    def __init__(self, message: str = "Resource conflict", code: str = "CONFLICT") -> None:
-        super().__init__(message=message, code=code, status_code=status.HTTP_409_CONFLICT)
+    def __init__(
+        self,
+        message: str = "Resource conflict",
+        code: str = "CONFLICT",
+        details: dict | None = None,
+    ) -> None:
+        super().__init__(
+            message=message, code=code, status_code=status.HTTP_409_CONFLICT, details=details
+        )
 
 
 def _error_response(
-    request: Request, *, status_code: int, code: str, message: str, headers: dict | None = None
+    request: Request,
+    *,
+    status_code: int,
+    code: str,
+    message: str,
+    headers: dict | None = None,
+    details: dict | None = None,
 ) -> JSONResponse:
-    return JSONResponse(
-        status_code=status_code,
-        content={
-            "error": {
-                "code": code,
-                "message": message,
-                "request_id": getattr(request.state, "request_id", None),
-            }
-        },
-        headers=headers,
-    )
+    error: dict = {
+        "code": code,
+        "message": message,
+        "request_id": getattr(request.state, "request_id", None),
+    }
+    if details:
+        error["details"] = details
+    return JSONResponse(status_code=status_code, content={"error": error}, headers=headers)
 
 
 _SECURITY_STATUSES = {401, 403, 423, 429}
@@ -89,6 +102,7 @@ async def app_exception_handler(request: Request, exc: AppException) -> JSONResp
         code=exc.code,
         message=exc.message,
         headers={"Retry-After": str(retry_after)} if retry_after else None,
+        details=exc.details,
     )
 
 

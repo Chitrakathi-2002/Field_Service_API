@@ -3,6 +3,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.logging import request_id_var
 from app.repositories.audit_repository import AuditRepository
 
 
@@ -32,5 +33,6 @@ class AuditService:
             old_values=old_values,
             new_values=new_values,
             ip_address=ip_address,
-            request_id=request_id,
+            # Ties the entry to the request's log lines (X-Request-ID / correlation id).
+            request_id=request_id or request_id_var.get(),
         )

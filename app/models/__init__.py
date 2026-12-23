@@ -7,7 +7,11 @@ from app.models import (  # noqa: F401
     customer,
     jobs,
     lead,
+    notification,
+    performance,
+    settings,
     system,
+    tracking,
     user,
     visit,
 )

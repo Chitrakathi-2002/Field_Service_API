@@ -1,8 +1,10 @@
+from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Enum, ForeignKey, Integer, Numeric, String, Text, Uuid
+from sqlalchemy import JSON, Date, DateTime, Enum, ForeignKey, Integer, Numeric, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, UUIDTimestampMixin
@@ -54,6 +56,21 @@ class Lead(UUIDTimestampMixin, Base):
         Enum(LeadStatus, name="lead_status", values_callable=lambda x: [e.value for e in x]),
         default=LeadStatus.NEW,
         nullable=False,
+    )
+    source: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    expected_close_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    stage_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_activity_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Smart prioritisation: explainable 0-100 score (null once the lead is closed).
+    score: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    score_band: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    score_factors: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    score_computed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
 
 

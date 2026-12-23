@@ -1,9 +1,10 @@
 from datetime import date
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.clock import utcnow
+from app.core.clock import business_today, utcnow
 from app.core.exceptions import (
     AppException,
     ConflictException,
@@ -11,20 +12,23 @@ from app.core.exceptions import (
     NotFoundException,
 )
 from app.core.scope import DataScope, resolve_scope
+from app.core.text_match import normalize_mobile
 from app.models.customer import Customer, CustomerSegment
 from app.models.lead import Lead, LeadStatus, SampleTrial
 from app.models.user import User, UserRole, UserStatus
-from app.models.visit import FollowUp, Visit
+from app.models.visit import FollowUp, FollowUpStatus, Visit
 from app.repositories.field_ops_repository import FieldOpsRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.field_ops import (
     CustomerCreate,
     CustomerSummary,
     CustomerUpdate,
+    FollowUpComplete,
     FollowUpCreate,
     FollowUpSummary,
     LeadCreate,
     LeadSummary,
+    LeadUpdate,
     ProductSummary,
     SampleTrialCreate,
     SampleTrialSummary,
@@ -33,6 +37,8 @@ from app.schemas.field_ops import (
     VisitSummary,
 )
 from app.services.audit_service import AuditService
+from app.services.duplicate_service import DuplicateService
+from app.services.lead_scoring_service import LeadScoringService
 
 
 class FieldOpsService:
@@ -115,6 +121,17 @@ class FieldOpsService:
 
     async def create_customer(self, *, payload: CustomerCreate, actor: User) -> CustomerSummary:
         scope = await self._scope(actor)
+        # Exact duplicates (same mobile) are blocked; probable ones were shown to the user.
+        await DuplicateService(self.session).assert_not_duplicate(
+            scope=scope, mobile=payload.mobile
+        )
+        if (payload.latitude is None) != (payload.longitude is None):
+            raise AppException("Give both latitude and longitude", code="INVALID_COORDINATES")
+        if payload.geofence_radius_m is not None and scope.is_executive:
+            raise ForbiddenException(
+                "Only supervisors and administrators can change the arrival radius",
+                code="RADIUS_FORBIDDEN",
+            )
         assigned_id = actor.id
         team_id = actor.team_id
         if payload.assigned_user_id is not None and payload.assigned_user_id != actor.id:
@@ -138,20 +155,40 @@ class FieldOpsService:
             estimated_monthly_consumption=payload.estimated_monthly_consumption,
             consumption_unit=payload.consumption_unit,
             product_interest=payload.product_interest,
+            normalized_mobile=normalize_mobile(payload.mobile),
+            latitude=payload.latitude,
+            longitude=payload.longitude,
+            geofence_radius_m=payload.geofence_radius_m,
         )
         self.session.add(customer)
         await self.session.flush()
+        new_values: dict[str, Any] = {
+            "company_name": customer.company_name,
+            "assigned_user_id": str(assigned_id),
+        }
+        if customer.latitude is not None:
+            new_values["location"] = f"{customer.latitude:.6f},{customer.longitude:.6f}"
+        if payload.acknowledged_duplicate_ids:
+            new_values["acknowledged_duplicates"] = [
+                str(i) for i in payload.acknowledged_duplicate_ids
+            ]
         await self.audit.record(
             action="CUSTOMER_CREATED",
             entity_type="customer",
             entity_id=str(customer.id),
             actor_user_id=actor.id,
             actor_role=actor.role.value,
-            new_values={
-                "company_name": customer.company_name,
-                "assigned_user_id": str(assigned_id),
-            },
+            new_values=new_values,
         )
+        if payload.acknowledged_duplicate_ids:
+            await self.audit.record(
+                action="CUSTOMER_DUPLICATE_OVERRIDDEN",
+                entity_type="customer",
+                entity_id=str(customer.id),
+                actor_user_id=actor.id,
+                actor_role=actor.role.value,
+                new_values={"different_from": new_values["acknowledged_duplicates"]},
+            )
         await self.session.commit()
         return CustomerSummary.model_validate(customer)
 
@@ -165,6 +202,33 @@ class FieldOpsService:
         changes = payload.model_dump(exclude_unset=True)
         old_values: dict = {}
         new_values: dict = {}
+
+        if "mobile" in changes and changes["mobile"] is not None:
+            normalized = normalize_mobile(changes["mobile"])
+            if normalized != customer.normalized_mobile:
+                await DuplicateService(self.session).assert_not_duplicate(
+                    scope=scope, mobile=changes["mobile"], exclude_id=customer.id
+                )
+                customer.normalized_mobile = normalized
+        if "geofence_radius_m" in changes and scope.is_executive:
+            raise ForbiddenException(
+                "Only supervisors and administrators can change the arrival radius",
+                code="RADIUS_FORBIDDEN",
+            )
+        if "latitude" in changes or "longitude" in changes:
+            lat = changes.get("latitude", customer.latitude)
+            lng = changes.get("longitude", customer.longitude)
+            if (lat is None) != (lng is None):
+                raise AppException("Give both latitude and longitude", code="INVALID_COORDINATES")
+            if (
+                scope.is_executive
+                and customer.latitude is not None
+                and (lat != customer.latitude or lng != customer.longitude)
+            ):
+                raise ForbiddenException(
+                    "The location is already set. Ask your supervisor to change it.",
+                    code="COORDINATES_LOCKED",
+                )
 
         new_owner = changes.pop("assigned_user_id", None)
         if new_owner is not None and new_owner != customer.assigned_user_id:
@@ -289,6 +353,20 @@ class FieldOpsService:
         await self._assert_record_access(
             actor=actor, owner_id=customer.assigned_user_id, team_id=customer.team_id
         )
+        from app.services.settings_service import load_settings
+        from app.services.tracking_service import TrackingService, verify_visit
+
+        settings = await load_settings(self.session)
+        lat = float(payload.location_lat) if payload.location_lat is not None else None
+        lng = float(payload.location_lng) if payload.location_lng is not None else None
+        verification, distance = verify_visit(
+            customer=customer,
+            lat=lat,
+            lng=lng,
+            accuracy_m=payload.location_accuracy_m,
+            is_mocked=payload.is_mocked,
+            settings=settings,
+        )
 
         visit = Visit(
             customer_id=customer.id,
@@ -305,8 +383,32 @@ class FieldOpsService:
             issues_raised=payload.issues_raised,
             issue_description=payload.issue_description,
             status=payload.status,
+            location_accuracy_m=payload.location_accuracy_m,
+            is_mocked=payload.is_mocked,
+            distance_from_customer_m=distance,
+            verification_status=verification,
+            geofence_verified=verification == "verified",
+            check_in_at=utcnow() if lat is not None else None,
         )
         self.session.add(visit)
+        await self.session.flush()
+        event = await TrackingService(self.session).active_event_for_visit(
+            user_id=actor.id, customer_id=customer.id, day=payload.visit_date
+        )
+        if event is not None:
+            event.visit_id = visit.id
+        await self.audit.record(
+            action="VISIT_CREATED",
+            entity_type="visit",
+            entity_id=str(visit.id),
+            actor_user_id=actor.id,
+            actor_role=actor.role.value,
+            new_values={
+                "customer_id": str(customer.id),
+                "verification_status": verification,
+                "distance_m": distance,
+            },
+        )
         await self.session.commit()
         return VisitSummary.model_validate(visit)
 
@@ -317,9 +419,21 @@ class FieldOpsService:
         if visit is None:
             raise NotFoundException("Visit not found", code="VISIT_NOT_FOUND")
         await self._assert_record_access(actor=actor, owner_id=visit.user_id, team_id=visit.team_id)
+        old_status = visit.status.value
         visit.status = payload.status
         if payload.discussion_summary is not None:
             visit.discussion_summary = payload.discussion_summary
+        if payload.status.value == "completed" and visit.check_out_at is None:
+            visit.check_out_at = utcnow()
+        await self.audit.record(
+            action="VISIT_STATUS_UPDATED",
+            entity_type="visit",
+            entity_id=str(visit.id),
+            actor_user_id=actor.id,
+            actor_role=actor.role.value,
+            old_values={"status": old_status},
+            new_values={"status": payload.status.value},
+        )
         await self.session.commit()
         return VisitSummary.model_validate(visit)
 
@@ -328,38 +442,57 @@ class FieldOpsService:
         *,
         actor: User,
         customer_id: UUID | None = None,
+        lead_id: UUID | None = None,
+        due: str | None = None,
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[FollowUpSummary], int]:
         items, total = await self.repo.list_follow_ups(
             scope=await self._scope(actor),
             customer_id=customer_id,
+            lead_id=lead_id,
+            due=due,
+            today=business_today(),
             page=page,
             page_size=page_size,
         )
         return [FollowUpSummary.model_validate(f) for f in items], total
 
     async def create_follow_up(self, *, payload: FollowUpCreate, actor: User) -> FollowUpSummary:
-        customer = await self.repo.get_customer(payload.customer_id)
-        if customer is None:
-            raise NotFoundException("Customer not found", code="CUSTOMER_NOT_FOUND")
-        if customer.archived_at is not None:
-            raise ConflictException(
-                "This customer is archived. Restore it first.", code="CUSTOMER_ARCHIVED"
+        lead: Lead | None = None
+        customer: Customer | None = None
+        if payload.lead_id is not None:
+            lead = await self.repo.get_lead(payload.lead_id)
+            if lead is None:
+                raise NotFoundException("Lead not found", code="LEAD_NOT_FOUND")
+            scope = await self._assert_record_access(
+                actor=actor, owner_id=lead.user_id, team_id=lead.team_id
             )
-        scope = await self._assert_record_access(
-            actor=actor, owner_id=customer.assigned_user_id, team_id=customer.team_id
-        )
+            team_id = lead.team_id
+        else:
+            assert payload.customer_id is not None
+            customer = await self.repo.get_customer(payload.customer_id)
+            if customer is None:
+                raise NotFoundException("Customer not found", code="CUSTOMER_NOT_FOUND")
+            if customer.archived_at is not None:
+                raise ConflictException(
+                    "This customer is archived. Restore it first.", code="CUSTOMER_ARCHIVED"
+                )
+            scope = await self._assert_record_access(
+                actor=actor, owner_id=customer.assigned_user_id, team_id=customer.team_id
+            )
+            team_id = customer.team_id
         assignee_id = actor.id
         if payload.assigned_to_user_id is not None and payload.assigned_to_user_id != actor.id:
             assignee_id = (
                 await self._resolve_assignee(scope=scope, user_id=payload.assigned_to_user_id)
             ).id
         follow_up = FollowUp(
-            customer_id=customer.id,
+            customer_id=customer.id if customer else None,
+            lead_id=lead.id if lead else None,
             user_id=actor.id,
             assigned_to_user_id=assignee_id,
-            team_id=actor.team_id or customer.team_id,
+            team_id=actor.team_id or team_id,
             follow_up_type=payload.follow_up_type,
             scheduled_date=payload.scheduled_date,
             scheduled_time=payload.scheduled_time,
@@ -370,6 +503,55 @@ class FieldOpsService:
             key_points=payload.key_points,
         )
         self.session.add(follow_up)
+        await self.session.flush()
+        await self.audit.record(
+            action="FOLLOW_UP_CREATED",
+            entity_type="follow_up",
+            entity_id=str(follow_up.id),
+            actor_user_id=actor.id,
+            actor_role=actor.role.value,
+            new_values={
+                "customer_id": str(follow_up.customer_id) if follow_up.customer_id else None,
+                "lead_id": str(follow_up.lead_id) if follow_up.lead_id else None,
+                "scheduled_date": follow_up.scheduled_date.isoformat(),
+            },
+        )
+        if lead is not None:
+            lead.last_activity_at = utcnow()
+            await LeadScoringService(self.session).recompute([lead.id])
+        await self.session.commit()
+        return FollowUpSummary.model_validate(follow_up)
+
+    async def complete_follow_up(
+        self, *, follow_up_id: UUID, payload: FollowUpComplete, actor: User
+    ) -> FollowUpSummary:
+        follow_up = await self.session.get(FollowUp, follow_up_id)
+        if follow_up is None:
+            raise NotFoundException("Follow-up not found", code="FOLLOW_UP_NOT_FOUND")
+        await self._assert_record_access(
+            actor=actor,
+            owner_id=follow_up.user_id,
+            team_id=follow_up.team_id,
+            extra=(follow_up.assigned_to_user_id,),
+        )
+        if follow_up.status != FollowUpStatus.SCHEDULED:
+            raise ConflictException("This follow-up is already closed", code="FOLLOW_UP_CLOSED")
+        follow_up.status = FollowUpStatus.DONE
+        follow_up.completed_at = utcnow()
+        follow_up.outcome = payload.outcome
+        await self.audit.record(
+            action="FOLLOW_UP_COMPLETED",
+            entity_type="follow_up",
+            entity_id=str(follow_up.id),
+            actor_user_id=actor.id,
+            actor_role=actor.role.value,
+            new_values={"outcome": payload.outcome},
+        )
+        if follow_up.lead_id is not None:
+            lead = await self.repo.get_lead(follow_up.lead_id)
+            if lead is not None:
+                lead.last_activity_at = utcnow()
+                await LeadScoringService(self.session).recompute([lead.id])
         await self.session.commit()
         return FollowUpSummary.model_validate(follow_up)
 
@@ -378,11 +560,18 @@ class FieldOpsService:
         *,
         actor: User,
         status: LeadStatus | None = None,
+        band: str | None = None,
+        sort: str = "created",
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[LeadSummary], int]:
         items, total = await self.repo.list_leads(
-            scope=await self._scope(actor), status=status, page=page, page_size=page_size
+            scope=await self._scope(actor),
+            status=status,
+            band=band,
+            sort=sort,
+            page=page,
+            page_size=page_size,
         )
         return [LeadSummary.model_validate(item) for item in items], total
 
@@ -400,8 +589,53 @@ class FieldOpsService:
             deal_value=payload.deal_value,
             notes=payload.notes,
             status=payload.status,
+            source=payload.source.strip().lower() if payload.source else None,
+            expected_close_date=payload.expected_close_date,
+            stage_changed_at=utcnow(),
+            last_activity_at=utcnow(),
         )
         self.session.add(lead)
+        await self.session.flush()
+        await self.audit.record(
+            action="LEAD_CREATED",
+            entity_type="lead",
+            entity_id=str(lead.id),
+            actor_user_id=actor.id,
+            actor_role=actor.role.value,
+            new_values={"company_name": lead.company_name, "status": lead.status.value},
+        )
+        await LeadScoringService(self.session).recompute([lead.id])
+        await self.session.commit()
+        return LeadSummary.model_validate(lead)
+
+    async def update_lead(self, *, lead_id: UUID, payload: LeadUpdate, actor: User) -> LeadSummary:
+        lead = await self.repo.get_lead(lead_id)
+        if lead is None:
+            raise NotFoundException("Lead not found", code="LEAD_NOT_FOUND")
+        await self._assert_record_access(actor=actor, owner_id=lead.user_id, team_id=lead.team_id)
+        changes = payload.model_dump(exclude_unset=True)
+        if "source" in changes and changes["source"]:
+            changes["source"] = changes["source"].strip().lower()
+        old_values: dict[str, Any] = {}
+        new_values: dict[str, Any] = {}
+        for field, value in changes.items():
+            current = getattr(lead, field)
+            if current != value:
+                old_values[field] = None if current is None else str(current)
+                new_values[field] = None if value is None else str(value)
+                setattr(lead, field, value)
+        if new_values:
+            lead.last_activity_at = utcnow()
+            await self.audit.record(
+                action="LEAD_UPDATED",
+                entity_type="lead",
+                entity_id=str(lead.id),
+                actor_user_id=actor.id,
+                actor_role=actor.role.value,
+                old_values=old_values,
+                new_values=new_values,
+            )
+            await LeadScoringService(self.session).recompute([lead.id])
         await self.session.commit()
         return LeadSummary.model_validate(lead)
 
@@ -413,7 +647,11 @@ class FieldOpsService:
             raise NotFoundException("Lead not found", code="LEAD_NOT_FOUND")
         await self._assert_record_access(actor=actor, owner_id=lead.user_id, team_id=lead.team_id)
         old_status = lead.status.value
+        if status != lead.status:
+            lead.stage_changed_at = utcnow()
         lead.status = status
+        lead.last_activity_at = utcnow()
+        await LeadScoringService(self.session).recompute([lead.id])
         await self.audit.record(
             action="LEAD_STATUS_UPDATED",
             entity_type="lead",
@@ -476,5 +714,22 @@ class FieldOpsService:
             feedback_notes=payload.feedback_notes,
         )
         self.session.add(trial)
+        await self.session.flush()
+        await self.audit.record(
+            action="SAMPLE_TRIAL_CREATED",
+            entity_type="sample_trial",
+            entity_id=str(trial.id),
+            actor_user_id=actor.id,
+            actor_role=actor.role.value,
+            new_values={
+                "lead_id": str(payload.lead_id) if payload.lead_id else None,
+                "customer_id": str(payload.customer_id) if payload.customer_id else None,
+            },
+        )
+        if payload.lead_id is not None:
+            lead = await self.repo.get_lead(payload.lead_id)
+            if lead is not None:
+                lead.last_activity_at = utcnow()
+                await LeadScoringService(self.session).recompute([lead.id])
         await self.session.commit()
         return SampleTrialSummary.model_validate(trial)
