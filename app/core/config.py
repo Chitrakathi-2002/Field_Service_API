@@ -64,6 +64,10 @@ class Settings(BaseSettings):
     smtp_from_email: str | None = None
     smtp_starttls: bool = True  # false only for a local catcher such as Mailpit
 
+    # Push Notifications (Firebase Cloud Messaging)
+    push_provider: Literal["log", "fcm"] = "log"
+    firebase_credentials_path: str | None = None
+
     # File Storage
     storage_backend: Literal["local", "s3"] = "local"
     storage_bucket: str = "field-service-media"

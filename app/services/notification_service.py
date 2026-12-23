@@ -5,16 +5,19 @@ workers never send twice) and decides whether it should also be pushed: muted ca
 the daily cap keep it inbox-only, quiet hours delay the push. ``dispatch()`` (worker job, every
 minute) sends due pushes through the configured push sender.
 
-Push delivery: the default sender only logs (``PUSH_PROVIDER=log``). Firebase Cloud Messaging
-needs a Firebase project and the ``firebase-admin`` package, which are not installed yet.
+Push delivery: ``PUSH_PROVIDER=log`` (default) logs pushes for local dev/tests. Set
+``PUSH_PROVIDER=fcm`` and ``FIREBASE_CREDENTIALS_PATH=/path/to/service-account.json`` to send
+real pushes via Firebase Cloud Messaging.
 """
 
+import asyncio
 import logging
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import business_day_bounds_utc, business_today, utcnow
@@ -45,24 +48,102 @@ GENERIC_TEXT = {
 }
 
 
+@dataclass
+class PushResult:
+    ok: bool
+    invalid_tokens: list[str] = field(default_factory=list)
+
+
 class PushSender(Protocol):
     async def send(
         self, tokens: list[str], title: str, body: str, data: dict[str, str]
-    ) -> bool: ...
+    ) -> bool | PushResult: ...
 
 
 class LogPushSender:
     """Development sender: records what would be pushed."""
 
-    async def send(self, tokens: list[str], title: str, body: str, data: dict[str, str]) -> bool:
+    async def send(
+        self, tokens: list[str], title: str, body: str, data: dict[str, str]
+    ) -> PushResult:
         logger.info(
             "Push (log sender)",
             extra={"event": "push.logged", "devices": len(tokens), "route": data.get("route")},
         )
-        return True
+        return PushResult(ok=True)
+
+
+class FcmPushSender:
+    """Firebase Cloud Messaging sender using firebase-admin."""
+
+    _initialized = False
+
+    def __init__(self, credentials_path: str | None = None) -> None:
+        self.credentials_path = credentials_path
+
+    def _ensure_app(self) -> Any:
+        import firebase_admin
+        from firebase_admin import credentials
+
+        if not firebase_admin._apps:
+            if self.credentials_path:
+                cred = credentials.Certificate(self.credentials_path)
+                firebase_admin.initialize_app(cred)
+            else:
+                firebase_admin.initialize_app()
+        return firebase_admin.get_app()
+
+    def _send_sync(
+        self, tokens: list[str], title: str, body: str, data: dict[str, str]
+    ) -> PushResult:
+        from firebase_admin import messaging
+
+        self._ensure_app()
+        msg = messaging.MulticastMessage(
+            tokens=tokens,
+            notification=messaging.Notification(title=title, body=body),
+            data={k: str(v) for k, v in data.items()},
+            android=messaging.AndroidConfig(
+                priority="high",
+                notification=messaging.AndroidNotification(
+                    channel_id="field_service_alerts",
+                    sound="default",
+                ),
+            ),
+            apns=messaging.APNSConfig(
+                payload=messaging.APNSPayload(
+                    aps=messaging.Aps(sound="default"),
+                ),
+            ),
+        )
+        batch = messaging.send_each_for_multicast(msg)
+        invalid: list[str] = []
+        for token, resp in zip(tokens, batch.responses, strict=False):
+            if not resp.success and resp.exception is not None:
+                exc_name = type(resp.exception).__name__.upper()
+                code = str(getattr(resp.exception, "code", "") or "").upper()
+                if (
+                    isinstance(resp.exception, messaging.UnregisteredError)
+                    or "UNREGISTERED" in exc_name
+                    or "INVALID" in exc_name
+                    or "INVALID" in code
+                ):
+                    invalid.append(token)
+        return PushResult(ok=batch.success_count > 0, invalid_tokens=invalid)
+
+    async def send(
+        self, tokens: list[str], title: str, body: str, data: dict[str, str]
+    ) -> PushResult:
+        try:
+            return await asyncio.to_thread(self._send_sync, tokens, title, body, data)
+        except Exception:  # noqa: BLE001
+            logger.exception("FCM multicast send failed", extra={"event": "push.fcm_error"})
+            return PushResult(ok=False)
 
 
 def push_sender() -> PushSender:
+    if app_settings.push_provider == "fcm":
+        return FcmPushSender(credentials_path=app_settings.firebase_credentials_path)
     return LogPushSender()
 
 
@@ -212,12 +293,25 @@ class NotificationService:
             body = (
                 GENERIC_TEXT.get(n.category, "You have a new notification") if private else n.body
             )
-            ok = await sender.send(
-                list(tokens), title, body, {"route": n.route or "/notifications", "id": str(n.id)}
+            raw = await sender.send(
+                list(tokens),
+                title,
+                body,
+                {
+                    "route": n.route or "/notifications",
+                    "id": str(n.id),
+                    "category": n.category,
+                    "priority": n.priority,
+                },
             )
-            n.push_state = "sent" if ok else "failed"
+            result = raw if isinstance(raw, PushResult) else PushResult(ok=bool(raw))
+            if result.invalid_tokens:
+                await self.session.execute(
+                    delete(DeviceToken).where(DeviceToken.token.in_(result.invalid_tokens))
+                )
+            n.push_state = "sent" if result.ok else "failed"
             n.delivered_at = now
-            sent += int(ok)
+            sent += int(result.ok)
         await self.session.commit()
         return sent
 

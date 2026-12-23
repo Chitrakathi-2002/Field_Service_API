@@ -17,6 +17,7 @@ dependencies = [
     "email-validator>=2.2.0",
     "tzdata>=2024.1",
     "prometheus-client>=0.21.0",
+    "firebase-admin>=6.6.0",
 ]
 
 [project.optional-dependencies]
