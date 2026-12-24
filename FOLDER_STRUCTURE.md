@@ -180,6 +180,7 @@ When adding a new domain (e.g., `customers`):
 | The current time | `utcnow()`, `business_now()`, `business_today()` | `app/core/clock.py` |
 | A new downloadable report | A query in `queries.py` and an entry in `REPORTS`; roles, screen, formats, limits and audit follow | `app/reports/registry.py` |
 | A rupee amount with paise, or in words | `inr(...)`, `rupees_in_words(...)` | `app/reports/words.py` |
+| A colour in the PDF and Excel files | A field of `ReportPalette`; one set per theme version, picked by `APP_THEME`; V1 is locked | `app/reports/palette.py` |
 | The password rule | `StrongPassword` | `app/schemas/user.py` |
 
 Keep these differences. They are deliberate, not missed duplicates:

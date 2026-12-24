@@ -10,6 +10,7 @@ from typing import Any
 import xlsxwriter
 from xlsxwriter.utility import xl_col_to_name
 
+from app.reports.palette import PALETTE
 from app.reports.table import Report, Table
 
 MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -33,9 +34,14 @@ def _number(kind: str, value: Any) -> float:
 class _Book:
     def __init__(self, workbook: xlsxwriter.Workbook) -> None:
         base = {"font_name": "Calibri", "font_size": 11, "valign": "top"}
-        total = {**base, "bold": True, "top": 1, "bg_color": "#EAF1F6"}
+        total = {**base, "bold": True, "top": 1, "bg_color": PALETTE.total}
         self.head = workbook.add_format(
-            {**base, "bold": True, "font_color": "#FFFFFF", "bg_color": "#17324D"}
+            {
+                **base,
+                "bold": True,
+                "font_color": PALETTE.heading_text,
+                "bg_color": PALETTE.heading,
+            }
         )
         self.bold = workbook.add_format({**base, "bold": True})
         self.plain = workbook.add_format({**base, "text_wrap": True})

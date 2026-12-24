@@ -17,6 +17,7 @@ from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import Flowable, Image, LongTable, Paragraph, SimpleDocTemplate, Spacer
 from reportlab.platypus import Table as PdfTable
 
+from app.reports.palette import PALETTE
 from app.reports.table import NUMERIC, Column, Company, Report, Table
 from app.reports.words import inr
 
@@ -27,11 +28,12 @@ ASSETS = Path(__file__).parent / "assets"
 pdfmetrics.registerFont(TTFont("Inter", str(ASSETS / "Inter-Regular.ttf")))
 pdfmetrics.registerFont(TTFont("Inter-Bold", str(ASSETS / "Inter-Bold.ttf")))
 
-NAVY = colors.HexColor("#17324D")
-MUTED = colors.HexColor("#5B6B7A")
-LINE = colors.HexColor("#D5DDE4")
-BAND = colors.HexColor("#F5F8FA")
-TOTAL = colors.HexColor("#EAF1F6")
+HEADING = colors.HexColor(PALETTE.heading)
+HEADING_TEXT = colors.HexColor(PALETTE.heading_text)
+MUTED = colors.HexColor(PALETTE.muted)
+LINE = colors.HexColor(PALETTE.line)
+BAND = colors.HexColor(PALETTE.band)
+TOTAL = colors.HexColor(PALETTE.total)
 
 MARGIN = 12 * mm
 # A longer text (a visit note, a description) is cut in the PDF: one row must fit on a page.
@@ -53,13 +55,13 @@ def style(size: float = 8, *, bold: bool = False, right: bool = False, color=col
 BODY = style()
 BOLD = style(bold=True)
 BOLD_RIGHT = style(bold=True, right=True)
-HEAD = style(bold=True, color=colors.white)
-HEAD_RIGHT = style(bold=True, color=colors.white, right=True)
+HEAD = style(bold=True, color=HEADING_TEXT)
+HEAD_RIGHT = style(bold=True, color=HEADING_TEXT, right=True)
 SMALL = style(7.5, color=MUTED)
 SMALL_RIGHT = style(7.5, color=MUTED, right=True)
-TITLE_RIGHT = style(15, bold=True, color=NAVY, right=True)
-COMPANY = style(12, bold=True, color=NAVY)
-SECTION = style(9.5, bold=True, color=NAVY)
+TITLE_RIGHT = style(15, bold=True, color=HEADING, right=True)
+COMPANY = style(12, bold=True, color=HEADING)
+SECTION = style(9.5, bold=True, color=HEADING)
 
 
 def para(text: Any, look: ParagraphStyle = BODY) -> Paragraph:
@@ -143,7 +145,7 @@ def letterhead(company: Company, right: list[Paragraph], width: float) -> PdfTab
             ("LEFTPADDING", (0, 0), (-1, -1), 0),
             ("RIGHTPADDING", (0, 0), (-1, -1), 0),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-            ("LINEBELOW", (0, 0), (-1, -1), 1, NAVY),
+            ("LINEBELOW", (0, 0), (-1, -1), 1, HEADING),
         ],
     )
 
@@ -172,7 +174,7 @@ def draw_table(table: Table, width: float) -> LongTable:
         )
     look: list[tuple] = [
         ("FONT", (0, 1), (-1, -1), "Inter", 8, 10.4),
-        ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+        ("BACKGROUND", (0, 0), (-1, 0), HEADING),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, BAND]),
         ("LINEBELOW", (0, 1), (-1, -1), 0.4, LINE),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
