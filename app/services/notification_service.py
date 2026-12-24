@@ -31,6 +31,7 @@ from app.models.notification import (
     NotificationPriority,
 )
 from app.models.user import User
+from app.repositories.base import paginate_rows
 from app.services.settings_service import Settings, load_settings
 
 logger = logging.getLogger(__name__)
@@ -322,22 +323,14 @@ class NotificationService:
         base = select(Notification).where(Notification.user_id == user.id)
         if unread_only:
             base = base.where(Notification.read_at.is_(None))
-        total = int(
-            (
-                await self.session.execute(select(func.count()).select_from(base.subquery()))
-            ).scalar_one()
+        rows, total = await paginate_rows(
+            self.session,
+            base,
+            order_by=(Notification.created_at.desc(), Notification.id),
+            page=page,
+            page_size=page_size,
         )
-        rows = (
-            (
-                await self.session.execute(
-                    base.order_by(Notification.created_at.desc(), Notification.id)
-                    .offset((page - 1) * page_size)
-                    .limit(page_size)
-                )
-            )
-            .scalars()
-            .all()
-        )
+        items = list(rows.scalars().all())
         unread = int(
             (
                 await self.session.execute(
@@ -347,7 +340,7 @@ class NotificationService:
                 )
             ).scalar_one()
         )
-        return list(rows), total, unread
+        return items, total, unread
 
     async def mark_read(self, *, user: User, notification_id: UUID) -> Notification:
         row = await self.session.get(Notification, notification_id)

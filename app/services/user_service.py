@@ -3,7 +3,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import utcnow
-from app.core.exceptions import AppException, ConflictException, NotFoundException
+from app.core.exceptions import AppException, ConflictException, require_found
 from app.core.security import hash_password
 from app.models.user import Team, User, UserRole, UserStatus
 from app.repositories.team_repository import TeamRepository
@@ -53,18 +53,18 @@ class UserService:
         return [UserSummary.model_validate(u) for u in users], total
 
     async def _get(self, user_id: UUID) -> User:
-        user = await self.user_repo.get_by_id(user_id)
-        if user is None:
-            raise NotFoundException("User not found", code="USER_NOT_FOUND")
+        user = require_found(
+            await self.user_repo.get_by_id(user_id), "User not found", "USER_NOT_FOUND"
+        )
         return user
 
     async def get_user(self, user_id: UUID) -> UserSummary:
         return UserSummary.model_validate(await self._get(user_id))
 
     async def _team_or_404(self, team_id: UUID) -> Team:
-        team = await self.team_repo.get_by_id(team_id)
-        if team is None:
-            raise NotFoundException("Assigned team not found", code="TEAM_NOT_FOUND")
+        team = require_found(
+            await self.team_repo.get_by_id(team_id), "Assigned team not found", "TEAM_NOT_FOUND"
+        )
         return team
 
     async def create_user(
@@ -104,8 +104,7 @@ class UserService:
             action="USER_CREATED",
             entity_type="user",
             entity_id=str(user.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"email": user.email, "role": user.role.value, "team_id": str(user.team_id)},
             ip_address=ip_address,
             request_id=request_id,
@@ -188,8 +187,7 @@ class UserService:
             action="USER_UPDATED",
             entity_type="user",
             entity_id=str(user.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             old_values=old_values,
             new_values={
                 "role": user.role.value,
@@ -234,8 +232,7 @@ class UserService:
             action="USER_APPROVED",
             entity_type="user",
             entity_id=str(user.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"role": user.role.value, "team_id": str(user.team_id)},
             ip_address=ip_address,
             request_id=request_id,
@@ -263,8 +260,7 @@ class UserService:
             action="USER_REJECTED",
             entity_type="user",
             entity_id=str(user.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"reason": user.rejection_reason},
             ip_address=ip_address,
             request_id=request_id,

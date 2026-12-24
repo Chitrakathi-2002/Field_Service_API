@@ -8,11 +8,12 @@ from app.core.exceptions import (
     ConflictException,
     ForbiddenException,
     NotFoundException,
+    require_found,
 )
 from app.core.scope import resolve_scope
 from app.models.customer import Customer
-from app.models.lead import Lead, LeadStatus
-from app.models.user import Team, TeamAssignmentHistory, User, UserRole, UserStatus
+from app.models.lead import CLOSED_LEAD_STATUSES, Lead
+from app.models.user import Team, TeamAssignmentHistory, User, UserRole
 from app.models.visit import FollowUp, FollowUpStatus
 from app.repositories.team_repository import TeamRepository
 from app.repositories.user_repository import UserRepository
@@ -68,9 +69,9 @@ class TeamService:
         return [_summary(t) for t in teams], total
 
     async def get_team_detail(self, *, team_id: UUID, actor: User) -> TeamDetail:
-        team = await self.team_repo.get_by_id(team_id)
-        if team is None:
-            raise NotFoundException("Team not found", code="TEAM_NOT_FOUND")
+        team = require_found(
+            await self.team_repo.get_by_id(team_id), "Team not found", "TEAM_NOT_FOUND"
+        )
         scope = await resolve_scope(self.session, actor)
         if not scope.is_admin and team.id not in scope.team_ids:
             raise ForbiddenException(
@@ -102,14 +103,16 @@ class TeamService:
 
     # ------------------------------------------------------------------ supervisor
     async def _validated_supervisor(self, supervisor_id: UUID) -> User:
-        supervisor = await self.user_repo.get_by_id(supervisor_id)
-        if supervisor is None:
-            raise NotFoundException("Supervisor user not found", code="USER_NOT_FOUND")
+        supervisor = require_found(
+            await self.user_repo.get_by_id(supervisor_id),
+            "Supervisor user not found",
+            "USER_NOT_FOUND",
+        )
         if supervisor.role != UserRole.SALES_SUPERVISOR:
             raise AppException(
                 "Assigned supervisor must have SALES_SUPERVISOR role", code="INVALID_ROLE"
             )
-        if not supervisor.is_active or supervisor.status != UserStatus.ACTIVE:
+        if not supervisor.is_enabled:
             raise AppException("Supervisor account is not active", code="USER_NOT_ACTIVE")
         return supervisor
 
@@ -174,7 +177,7 @@ class TeamService:
                 update(Lead)
                 .where(
                     Lead.user_id == user.id,
-                    Lead.status.notin_([LeadStatus.CONVERTED, LeadStatus.LOST]),
+                    Lead.status.notin_(CLOSED_LEAD_STATUSES),
                 )
                 .values(team_id=to_team_id),
                 update(FollowUp)
@@ -202,8 +205,7 @@ class TeamService:
             action="TEAM_MEMBER_ASSIGNED" if to_team_id else "TEAM_MEMBER_REMOVED",
             entity_type="user",
             entity_id=str(user.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             old_values={"team_id": str(from_team_id) if from_team_id else None},
             new_values={
                 "team_id": str(to_team_id) if to_team_id else None,
@@ -241,8 +243,7 @@ class TeamService:
             action="TEAM_CREATED",
             entity_type="team",
             entity_id=str(team.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"name": team.name, "supervisor_id": str(team.supervisor_id)},
             ip_address=ip_address,
             request_id=request_id,
@@ -261,9 +262,9 @@ class TeamService:
         ip_address: str | None = None,
         request_id: str | None = None,
     ) -> TeamSummary:
-        team = await self.team_repo.get_by_id(team_id)
-        if team is None:
-            raise NotFoundException("Team not found", code="TEAM_NOT_FOUND")
+        team = require_found(
+            await self.team_repo.get_by_id(team_id), "Team not found", "TEAM_NOT_FOUND"
+        )
         old = {"name": team.name, "supervisor_id": str(team.supervisor_id)}
         fields = payload.model_fields_set
 
@@ -288,8 +289,7 @@ class TeamService:
             action="TEAM_UPDATED",
             entity_type="team",
             entity_id=str(team.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             old_values=old,
             new_values={"name": team.name, "supervisor_id": str(team.supervisor_id)},
             ip_address=ip_address,
@@ -310,12 +310,12 @@ class TeamService:
         ip_address: str | None = None,
         request_id: str | None = None,
     ) -> UserSummary:
-        team = await self.team_repo.get_by_id(team_id)
-        if team is None:
-            raise NotFoundException("Team not found", code="TEAM_NOT_FOUND")
-        user = await self.user_repo.get_by_id(user_id)
-        if user is None:
-            raise NotFoundException("User not found", code="USER_NOT_FOUND")
+        team = require_found(
+            await self.team_repo.get_by_id(team_id), "Team not found", "TEAM_NOT_FOUND"
+        )
+        user = require_found(
+            await self.user_repo.get_by_id(user_id), "User not found", "USER_NOT_FOUND"
+        )
         if user.role != UserRole.FIELD_SALES_EXECUTIVE:
             raise AppException(
                 "Only Field Sales Executives can be added as team members. "
@@ -342,9 +342,9 @@ class TeamService:
         ip_address: str | None = None,
         request_id: str | None = None,
     ) -> UserSummary:
-        user = await self.user_repo.get_by_id(user_id)
-        if user is None:
-            raise NotFoundException("User not found", code="USER_NOT_FOUND")
+        user = require_found(
+            await self.user_repo.get_by_id(user_id), "User not found", "USER_NOT_FOUND"
+        )
         if user.team_id != team_id or user.role != UserRole.FIELD_SALES_EXECUTIVE:
             raise NotFoundException("User is not an executive in this team", code="NOT_A_MEMBER")
         await self.change_membership(

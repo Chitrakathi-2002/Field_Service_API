@@ -2,29 +2,28 @@ from datetime import date
 from uuid import UUID
 
 from sqlalchemy import func, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.scope import DataScope
 from app.models.customer import Customer, CustomerSegment, Product
-from app.models.lead import Lead, LeadStatus, SampleTrial
-from app.models.user import User
+from app.models.lead import CLOSED_LEAD_STATUSES, Lead, LeadStatus, SampleTrial
 from app.models.visit import FollowUp, FollowUpStatus, Visit, VisitStatus
-from app.repositories.base import contains, paginate_query
+from app.repositories.base import (
+    BaseRepository,
+    contains,
+    customer_named,
+    paginate_query,
+    user_named,
+)
 
 
-class FieldOpsRepository:
-    def __init__(self, session: AsyncSession) -> None:
-        self.session = session
-
+class FieldOpsRepository(BaseRepository):
     async def list_products(self) -> list[Product]:
-        res = await self.session.execute(
+        return await self._all(
             select(Product).where(Product.is_active.is_(True)).order_by(Product.name)
         )
-        return list(res.scalars().all())
 
     async def get_product_by_sku(self, sku: str) -> Product | None:
-        res = await self.session.execute(select(Product).where(Product.sku == sku))
-        return res.scalar_one_or_none()
+        return await self._one(select(Product).where(Product.sku == sku))
 
     async def list_customers(
         self,
@@ -63,13 +62,12 @@ class FieldOpsRepository:
         return await paginate_query(self.session, query, page=page, page_size=page_size)
 
     async def get_customer(self, customer_id: UUID) -> Customer | None:
-        res = await self.session.execute(select(Customer).where(Customer.id == customer_id))
-        return res.scalar_one_or_none()
+        return await self._one(select(Customer).where(Customer.id == customer_id))
 
     async def count_customers(self, *, scope: DataScope) -> int:
         query = select(func.count(Customer.id)).where(Customer.archived_at.is_(None))
         query = scope.apply(query, Customer, owner_field="assigned_user_id")
-        return int((await self.session.execute(query)).scalar_one())
+        return await self._count(query)
 
     async def list_visits(
         self,
@@ -94,22 +92,19 @@ class FieldOpsRepository:
             query = query.where(
                 or_(
                     contains(search, Visit.visit_purpose),
-                    Visit.customer_id.in_(
-                        select(Customer.id).where(contains(search, Customer.company_name))
-                    ),
-                    Visit.user_id.in_(select(User.id).where(contains(search, User.name))),
+                    customer_named(search, Visit.customer_id),
+                    user_named(search, Visit.user_id),
                 )
             )
         return await paginate_query(self.session, query, page=page, page_size=page_size)
 
     async def get_visit(self, visit_id: UUID) -> Visit | None:
-        res = await self.session.execute(select(Visit).where(Visit.id == visit_id))
-        return res.scalar_one_or_none()
+        return await self._one(select(Visit).where(Visit.id == visit_id))
 
     async def count_visits_for_date(self, *, scope: DataScope, target_date: date) -> int:
         query = select(func.count(Visit.id)).where(Visit.visit_date == target_date)
         query = scope.apply(query, Visit, owner_field="user_id")
-        return int((await self.session.execute(query)).scalar_one())
+        return await self._count(query)
 
     async def list_follow_ups(
         self,
@@ -175,15 +170,12 @@ class FieldOpsRepository:
         return await paginate_query(self.session, query, page=page, page_size=page_size)
 
     async def get_lead(self, lead_id: UUID) -> Lead | None:
-        res = await self.session.execute(select(Lead).where(Lead.id == lead_id))
-        return res.scalar_one_or_none()
+        return await self._one(select(Lead).where(Lead.id == lead_id))
 
     async def count_active_leads(self, *, scope: DataScope) -> int:
-        query = select(func.count(Lead.id)).where(
-            Lead.status.notin_([LeadStatus.CONVERTED, LeadStatus.LOST])
-        )
+        query = select(func.count(Lead.id)).where(Lead.status.notin_(CLOSED_LEAD_STATUSES))
         query = scope.apply(query, Lead, owner_field="user_id")
-        return int((await self.session.execute(query)).scalar_one())
+        return await self._count(query)
 
     async def list_sample_trials(
         self,

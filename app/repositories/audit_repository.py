@@ -1,15 +1,11 @@
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.models.system import AuditLog
+from app.repositories.base import BaseRepository
 
 
-class AuditRepository:
-    def __init__(self, session: AsyncSession) -> None:
-        self.session = session
-
+class AuditRepository(BaseRepository):
     async def create_log(
         self,
         *,
@@ -34,6 +30,4 @@ class AuditRepository:
             ip_address=ip_address,
             request_id=request_id,
         )
-        self.session.add(entry)
-        await self.session.flush()
-        return entry
+        return await self._add(entry)

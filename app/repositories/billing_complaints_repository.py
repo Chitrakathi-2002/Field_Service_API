@@ -1,31 +1,23 @@
 from datetime import date
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, case, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import case, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.core.clock import business_today
 from app.core.scope import DataScope
 from app.models.billing import ExpenseClaim, ExpenseStatus, Invoice, Payment, PaymentStatus
 from app.models.complaint import Complaint, ComplaintStatus
-from app.models.customer import Customer
-from app.models.user import User
-from app.repositories.base import contains, paginate_query
+from app.repositories.base import (
+    BaseRepository,
+    contains,
+    customer_named,
+    paginate_query,
+    user_named,
+)
 
 
-def _customer_named(search: str, column: ColumnElement) -> ColumnElement[bool]:
-    return column.in_(select(Customer.id).where(contains(search, Customer.company_name)))
-
-
-def _user_named(search: str, column: ColumnElement) -> ColumnElement[bool]:
-    return column.in_(select(User.id).where(contains(search, User.name)))
-
-
-class BillingComplaintsRepository:
-    def __init__(self, session: AsyncSession) -> None:
-        self.session = session
-
+class BillingComplaintsRepository(BaseRepository):
     async def list_invoices(
         self,
         *,
@@ -50,17 +42,16 @@ class BillingComplaintsRepository:
             query = query.where(
                 or_(
                     contains(search, Invoice.invoice_number),
-                    _customer_named(search, Invoice.customer_id),
-                    _user_named(search, Invoice.user_id),
+                    customer_named(search, Invoice.customer_id),
+                    user_named(search, Invoice.user_id),
                 )
             )
         return await paginate_query(self.session, query, page=page, page_size=page_size)
 
     async def get_invoice(self, invoice_id: UUID) -> Invoice | None:
-        res = await self.session.execute(
+        return await self._one(
             select(Invoice).options(selectinload(Invoice.items)).where(Invoice.id == invoice_id)
         )
-        return res.scalar_one_or_none()
 
     async def list_payments(
         self,
@@ -90,7 +81,7 @@ class BillingComplaintsRepository:
         if search and search.strip():
             query = query.where(
                 or_(
-                    _customer_named(search, Payment.customer_id),
+                    customer_named(search, Payment.customer_id),
                     Payment.invoice_id.in_(
                         select(Invoice.id).where(contains(search, Invoice.invoice_number))
                     ),
@@ -99,8 +90,7 @@ class BillingComplaintsRepository:
         return await paginate_query(self.session, query, page=page, page_size=page_size)
 
     async def get_payment(self, payment_id: UUID) -> Payment | None:
-        res = await self.session.execute(select(Payment).where(Payment.id == payment_id))
-        return res.scalar_one_or_none()
+        return await self._one(select(Payment).where(Payment.id == payment_id))
 
     async def list_expenses(
         self,
@@ -119,14 +109,13 @@ class BillingComplaintsRepository:
             query = query.where(
                 or_(
                     contains(search, ExpenseClaim.description),
-                    _user_named(search, ExpenseClaim.user_id),
+                    user_named(search, ExpenseClaim.user_id),
                 )
             )
         return await paginate_query(self.session, query, page=page, page_size=page_size)
 
     async def get_expense(self, expense_id: UUID) -> ExpenseClaim | None:
-        res = await self.session.execute(select(ExpenseClaim).where(ExpenseClaim.id == expense_id))
-        return res.scalar_one_or_none()
+        return await self._one(select(ExpenseClaim).where(ExpenseClaim.id == expense_id))
 
     async def list_complaints(
         self,
@@ -155,15 +144,14 @@ class BillingComplaintsRepository:
                         Complaint.batch_number,
                         Complaint.description,
                     ),
-                    _customer_named(search, Complaint.customer_id),
+                    customer_named(search, Complaint.customer_id),
                 )
             )
         return await paginate_query(self.session, query, page=page, page_size=page_size)
 
     async def get_complaint(self, complaint_id: UUID) -> Complaint | None:
-        res = await self.session.execute(
+        return await self._one(
             select(Complaint)
             .options(selectinload(Complaint.comments))
             .where(Complaint.id == complaint_id)
         )
-        return res.scalar_one_or_none()

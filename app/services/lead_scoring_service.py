@@ -17,11 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import as_utc, business_today, utcnow
 from app.core.formatting import format_inr
-from app.models.lead import Lead, LeadStatus
+from app.models.lead import CLOSED_LEAD_STATUSES, Lead, LeadStatus
 from app.models.visit import FollowUp, FollowUpStatus
 from app.services.settings_service import Settings, load_settings
-
-CLOSED = (LeadStatus.CONVERTED, LeadStatus.LOST)
 
 
 @dataclass
@@ -123,7 +121,7 @@ class LeadScoringService:
             (
                 await self.session.execute(
                     select(Lead.deal_value).where(
-                        Lead.status.notin_(CLOSED), Lead.deal_value.is_not(None)
+                        Lead.status.notin_(CLOSED_LEAD_STATUSES), Lead.deal_value.is_not(None)
                     )
                 )
             )
@@ -133,7 +131,7 @@ class LeadScoringService:
         source_rows = (
             await self.session.execute(
                 select(func.lower(Lead.source), Lead.status, func.count(Lead.id))
-                .where(Lead.source.is_not(None), Lead.status.in_(CLOSED))
+                .where(Lead.source.is_not(None), Lead.status.in_(CLOSED_LEAD_STATUSES))
                 .group_by(func.lower(Lead.source), Lead.status)
             )
         ).all()
@@ -170,7 +168,7 @@ class LeadScoringService:
         )
 
     def apply(self, lead: Lead, ctx: ScoreContext) -> None:
-        if lead.status in CLOSED:
+        if lead.status in CLOSED_LEAD_STATUSES:
             lead.score = lead.score_band = lead.score_factors = None
         else:
             lead.score, lead.score_band, lead.score_factors = score_lead(lead, ctx)

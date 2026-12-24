@@ -17,21 +17,21 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import as_utc, business_today, utcnow
-from app.core.exceptions import ConflictException, ForbiddenException, NotFoundException
+from app.core.exceptions import ConflictException, ForbiddenException, require_found
 from app.core.formatting import format_inr
 from app.core.scope import resolve_scope
-from app.models.lead import Lead, LeadStatus
+from app.models.lead import CLOSED_LEAD_STATUSES, Lead
 from app.models.notification import NotificationCategory, NotificationPriority
-from app.models.performance import AlertStatus, PerformanceAlert, SalesTarget
-from app.models.user import Team, User, UserRole, UserStatus
+from app.models.performance import ACTIVE_ALERT_STATUSES, AlertStatus, PerformanceAlert, SalesTarget
+from app.models.user import User, UserRole
 from app.models.visit import FollowUp, FollowUpStatus
+from app.repositories.base import paginate_rows
+from app.repositories.team_repository import TeamRepository
 from app.services.audit_service import AuditService
 from app.services.calendar_service import leave_days, load_calendar, period_bounds
 from app.services.metrics_service import Audience, MetricsService, aggregate
 from app.services.notification_service import NotificationService
 from app.services.settings_service import Settings, load_settings
-
-ACTIVE = (AlertStatus.OPEN.value, AlertStatus.ACKNOWLEDGED.value)
 
 
 @dataclass
@@ -61,8 +61,7 @@ class AlertService:
                 await self.session.execute(
                     select(User).where(
                         User.role == UserRole.FIELD_SALES_EXECUTIVE,
-                        User.is_active.is_(True),
-                        User.status == UserStatus.ACTIVE,
+                        User.is_enabled,
                     )
                 )
             )
@@ -143,7 +142,9 @@ class AlertService:
         active = (
             (
                 await self.session.execute(
-                    select(PerformanceAlert).where(PerformanceAlert.status.in_(ACTIVE))
+                    select(PerformanceAlert).where(
+                        PerformanceAlert.status.in_(ACTIVE_ALERT_STATUSES)
+                    )
                 )
             )
             .scalars()
@@ -328,7 +329,7 @@ class AlertService:
                         func.max(func.coalesce(Lead.stage_changed_at, Lead.created_at)),
                     ).where(
                         Lead.user_id == u.id,
-                        Lead.status.notin_([LeadStatus.CONVERTED, LeadStatus.LOST]),
+                        Lead.status.notin_(CLOSED_LEAD_STATUSES),
                     )
                 )
             ).one()
@@ -385,11 +386,7 @@ class AlertService:
                 route="/alerts",
             )
         if user.team_id is not None:
-            sup = (
-                await self.session.execute(
-                    select(Team.supervisor_id).where(Team.id == user.team_id)
-                )
-            ).scalar_one_or_none()
+            sup = await TeamRepository(self.session).supervisor_id_of(user.team_id)
             if sup is not None:
                 await svc.notify(
                     user_id=sup,
@@ -443,24 +440,19 @@ class AlertService:
         elif scope.is_executive:
             q = q.where(PerformanceAlert.subject_user_id == actor.id)
         if status == "active":
-            q = q.where(PerformanceAlert.status.in_(ACTIVE))
+            q = q.where(PerformanceAlert.status.in_(ACTIVE_ALERT_STATUSES))
         elif status:
             q = q.where(PerformanceAlert.status == status)
         if user_id is not None:
             q = q.where(PerformanceAlert.subject_user_id == user_id)
-        total = int(
-            (
-                await self.session.execute(select(func.count()).select_from(q.subquery()))
-            ).scalar_one()
+        rows, total = await paginate_rows(
+            self.session,
+            q,
+            order_by=(PerformanceAlert.opened_at.desc(), PerformanceAlert.id),
+            page=page,
+            page_size=page_size,
         )
-        rows = (
-            await self.session.execute(
-                q.order_by(PerformanceAlert.opened_at.desc(), PerformanceAlert.id)
-                .offset((page - 1) * page_size)
-                .limit(page_size)
-            )
-        ).all()
-        return [self._out(a, u) for a, u in rows], total
+        return [self._out(a, u) for a, u in rows.all()], total
 
     @staticmethod
     def _out(a: PerformanceAlert, u: User) -> dict[str, Any]:
@@ -485,14 +477,14 @@ class AlertService:
         }
 
     async def acknowledge(self, *, actor: User, alert_id: UUID, note: str | None) -> dict[str, Any]:
-        alert = await self.session.get(PerformanceAlert, alert_id)
-        if alert is None:
-            raise NotFoundException("Alert not found", code="ALERT_NOT_FOUND")
+        alert = require_found(
+            await self.session.get(PerformanceAlert, alert_id), "Alert not found", "ALERT_NOT_FOUND"
+        )
         scope = await resolve_scope(self.session, actor)
         if scope.is_executive:
             raise ForbiddenException("Your supervisor acknowledges alerts", code="ROLE_FORBIDDEN")
         scope.assert_access(owner_id=alert.subject_user_id, team_id=alert.team_id)
-        if alert.status not in ACTIVE:
+        if alert.status not in ACTIVE_ALERT_STATUSES:
             raise ConflictException("This alert is no longer open", code="ALERT_NOT_OPEN")
         alert.status = AlertStatus.ACKNOWLEDGED.value
         alert.acknowledged_by = actor.id
@@ -502,8 +494,7 @@ class AlertService:
             action="ALERT_ACKNOWLEDGED",
             entity_type="alert",
             entity_id=str(alert.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"note": alert.note},
         )
         await self.session.commit()

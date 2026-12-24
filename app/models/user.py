@@ -2,7 +2,18 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, String, Uuid
+from sqlalchemy import (
+    Boolean,
+    ColumnElement,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Integer,
+    String,
+    Uuid,
+    and_,
+)
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, UUIDTimestampMixin
@@ -95,6 +106,16 @@ class User(UUIDTimestampMixin, Base):
     team: Mapped[Team | None] = relationship(
         "Team", back_populates="members", foreign_keys=[team_id]
     )
+
+    @hybrid_property
+    def is_enabled(self) -> bool:
+        """Approved and not deactivated. Also usable as a filter: ``where(User.is_enabled)``."""
+        return self.is_active and self.status == UserStatus.ACTIVE
+
+    @is_enabled.inplace.expression
+    @classmethod
+    def _is_enabled_expression(cls) -> ColumnElement[bool]:
+        return and_(cls.is_active.is_(True), cls.status == UserStatus.ACTIVE)
 
 
 class TeamAssignmentHistory(UUIDTimestampMixin, Base):

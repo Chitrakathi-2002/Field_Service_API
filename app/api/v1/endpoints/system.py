@@ -10,17 +10,19 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.params import PageNumber, PageSize
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import require_roles
-from app.core.exceptions import NotFoundException
+from app.core.exceptions import require_found
 from app.jobs.queue import count_by_status, enqueue
 from app.models.jobs import BackgroundJob, JobStatus
 from app.models.user import User, UserRole
-from app.schemas.common import ApiResponse, PaginatedResponse, PaginationMeta
+from app.repositories.base import paginate_rows
+from app.schemas.common import ApiResponse, PaginatedResponse, paginated
 
 router = APIRouter(prefix="/system", tags=["System (Admin)"])
 _admin = require_roles(UserRole.SALES_ADMINISTRATOR)
@@ -57,8 +59,8 @@ async def list_jobs(
     status_filter: JobStatus | None = Query(None, alias="status"),
     job_type: str | None = None,
     correlation_id: str | None = None,
-    page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=100),
+    page: PageNumber = 1,
+    page_size: PageSize = 50,
     _: User = Depends(_admin),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[JobSummary]:
@@ -69,16 +71,15 @@ async def list_jobs(
         query = query.where(BackgroundJob.job_type == job_type)
     if correlation_id:
         query = query.where(BackgroundJob.correlation_id == correlation_id)
-    total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
-    rows = await db.execute(
-        query.order_by(BackgroundJob.created_at.desc(), BackgroundJob.id)
-        .offset((page - 1) * page_size)
-        .limit(page_size)
+    rows, total = await paginate_rows(
+        db,
+        query,
+        order_by=(BackgroundJob.created_at.desc(), BackgroundJob.id),
+        page=page,
+        page_size=page_size,
     )
-    return PaginatedResponse(
-        data=[JobSummary.model_validate(j) for j in rows.scalars()],
-        meta=PaginationMeta(page=page, page_size=page_size, total=total),
-    )
+    items = [JobSummary.model_validate(j) for j in rows.scalars()]
+    return paginated(items, page=page, page_size=page_size, total=total)
 
 
 @router.get("/jobs/stats", response_model=ApiResponse[JobStats])
@@ -92,9 +93,7 @@ async def job_stats(
 async def get_job(
     job_id: UUID, _: User = Depends(_admin), db: AsyncSession = Depends(get_db)
 ) -> ApiResponse[JobSummary]:
-    job = await db.get(BackgroundJob, job_id)
-    if job is None:
-        raise NotFoundException("Job not found", code="JOB_NOT_FOUND")
+    job = require_found(await db.get(BackgroundJob, job_id), "Job not found", "JOB_NOT_FOUND")
     return ApiResponse(data=JobSummary.model_validate(job))
 
 

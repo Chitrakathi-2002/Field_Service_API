@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, request_id_of
 from app.core.rate_limit import client_ip, rate_limit
 from app.models.user import User
 from app.schemas.auth import (
@@ -27,10 +27,6 @@ _login_limit = rate_limit("login", lambda: settings.rate_limit_login_per_minute)
 _public_limit = rate_limit("public-auth", lambda: settings.rate_limit_public_per_minute)
 
 
-def _request_id(request: Request) -> str | None:
-    return getattr(request.state, "request_id", None)
-
-
 @router.post(
     "/login", response_model=ApiResponse[TokenResponse], dependencies=[Depends(_login_limit)]
 )
@@ -44,7 +40,7 @@ async def login(
         email=payload.email,
         password=payload.password,
         ip_address=client_ip(request),
-        request_id=_request_id(request),
+        request_id=request_id_of(request),
         user_agent=request.headers.get("user-agent"),
     )
     return ApiResponse(data=tokens)
@@ -167,6 +163,6 @@ async def change_password(
         current_password=payload.current_password,
         new_password=payload.new_password,
         ip_address=client_ip(request),
-        request_id=_request_id(request),
+        request_id=request_id_of(request),
     )
     return ApiResponse(data=MessageResponse(message="Password updated successfully"))

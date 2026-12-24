@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.params import FromDate, ToDate
 from app.core.clock import business_today
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
@@ -146,8 +147,8 @@ async def mark_leave(
 @router.get("/attendance", response_model=ApiResponse[list[AttendanceSummary]])
 async def list_attendance(
     user_id: UUID | None = None,
-    from_date: date | None = Query(None, alias="from"),
-    to_date: date | None = Query(None, alias="to"),
+    from_date: FromDate = None,
+    to_date: ToDate = None,
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[list[AttendanceSummary]]:

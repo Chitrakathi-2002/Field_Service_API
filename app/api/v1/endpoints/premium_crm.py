@@ -2,18 +2,18 @@
 and holidays. Mounted before the customers router so ``/customers/duplicates`` is not read as
 a customer id."""
 
-from datetime import date
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.params import FromDate, PageNumber, PageSize, ToDate
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_roles
 from app.core.scope import resolve_scope
 from app.models.user import User, UserRole
-from app.schemas.common import ApiResponse, MessageResponse, PaginatedResponse, PaginationMeta
+from app.schemas.common import ApiResponse, MessageResponse, PaginatedResponse, paginated
 from app.schemas.field_ops import CustomerSummary
 from app.schemas.premium import DuplicateGroup, HolidayCreate, HolidaySummary, SettingsUpdate
 from app.services.audit_query_service import AuditQueryService
@@ -54,22 +54,24 @@ async def find_duplicates(
 
 @router.get("/customers/duplicate-groups", response_model=PaginatedResponse[DuplicateGroup])
 async def duplicate_groups(
-    page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=100),
+    page: PageNumber = 1,
+    page_size: PageSize = 50,
     _: User = Depends(admin_only),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[DuplicateGroup]:
     groups = await DuplicateService(db).groups()
     start = (page - 1) * page_size
-    return PaginatedResponse(
-        data=[
+    return paginated(
+        [
             DuplicateGroup(
                 reason=g["reason"],
                 customers=[CustomerSummary.model_validate(c) for c in g["customers"]],
             )
             for g in groups[start : start + page_size]
         ],
-        meta=PaginationMeta(page=page, page_size=page_size, total=len(groups)),
+        page=page,
+        page_size=page_size,
+        total=len(groups),
     )
 
 
@@ -94,15 +96,15 @@ async def merge_customer(
 # ---------------------------------------------------------------------- audit trail
 @router.get("/audit", response_model=PaginatedResponse[dict])
 async def search_audit(
-    page: int = Query(1, ge=1),
+    page: PageNumber = 1,
     page_size: int = Query(50, ge=1, le=200),
     actor_user_id: UUID | None = None,
     action: str | None = None,
     entity_type: str | None = None,
     entity_id: str | None = None,
     team_id: UUID | None = None,
-    from_date: date | None = Query(None, alias="from"),
-    to_date: date | None = Query(None, alias="to"),
+    from_date: FromDate = None,
+    to_date: ToDate = None,
     _: User = Depends(admin_only),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[dict]:
@@ -117,9 +119,7 @@ async def search_audit(
         start=from_date,
         end=to_date,
     )
-    return PaginatedResponse(
-        data=items, meta=PaginationMeta(page=page, page_size=page_size, total=total)
-    )
+    return paginated(items, page=page, page_size=page_size, total=total)
 
 
 @router.get("/audit/actions", response_model=ApiResponse[list[str]])
@@ -136,8 +136,8 @@ async def export_audit(
     entity_type: str | None = None,
     entity_id: str | None = None,
     team_id: UUID | None = None,
-    from_date: date | None = Query(None, alias="from"),
-    to_date: date | None = Query(None, alias="to"),
+    from_date: FromDate = None,
+    to_date: ToDate = None,
     actor: User = Depends(admin_only),
     db: AsyncSession = Depends(get_db),
 ) -> Response:

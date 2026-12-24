@@ -116,8 +116,7 @@ class AuthService:
             action="USER_LOGIN",
             entity_type="user",
             entity_id=str(user.id),
-            actor_user_id=user.id,
-            actor_role=user.role.value,
+            actor=user,
             ip_address=ip_address,
             request_id=request_id,
         )
@@ -143,8 +142,7 @@ class AuthService:
             action="USER_LOCKED_OUT" if locked else "USER_LOGIN_FAILED",
             entity_type="user",
             entity_id=str(user.id),
-            actor_user_id=user.id,
-            actor_role=user.role.value,
+            actor=user,
             ip_address=ip_address,
             request_id=request_id,
         )
@@ -228,8 +226,7 @@ class AuthService:
             action="USER_LOGOUT",
             entity_type="user",
             entity_id=str(actor.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"all_devices": all_devices},
         )
         await self.session.commit()
@@ -306,8 +303,7 @@ class AuthService:
             action="PASSWORD_CHANGED",
             entity_type="user",
             entity_id=str(user.id),
-            actor_user_id=user.id,
-            actor_role=user.role.value,
+            actor=user,
             ip_address=ip_address,
             request_id=request_id,
         )
@@ -323,7 +319,7 @@ class AuthService:
         from app.jobs.queue import enqueue
 
         user = await self.user_repo.get_by_email(email)
-        if user is None or user.status != UserStatus.ACTIVE or not user.is_active:
+        if user is None or not user.is_enabled:
             return False
 
         await enqueue(
@@ -347,7 +343,7 @@ class AuthService:
         """Create a fresh single-use reset token (invalidating older ones). Returns the user and
         the raw token, which must only ever go into the email. Called by the worker."""
         user = await self.user_repo.get_by_id(user_id)
-        if user is None or user.status != UserStatus.ACTIVE or not user.is_active:
+        if user is None or not user.is_enabled:
             return None
         await self.tokens.invalidate_open_reset_tokens(user.id)
         raw = generate_url_token()

@@ -1,28 +1,21 @@
-from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import func, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import utcnow
 from app.models.user import User, UserRole, UserStatus
-from app.repositories.base import contains, paginate_query
+from app.repositories.base import BaseRepository, contains, paginate_query
 
 
-class UserRepository:
-    def __init__(self, session: AsyncSession) -> None:
-        self.session = session
-
+class UserRepository(BaseRepository):
     async def get_by_id(self, user_id: UUID) -> User | None:
-        result = await self.session.execute(select(User).where(User.id == user_id))
-        return result.scalar_one_or_none()
+        return await self._one(select(User).where(User.id == user_id))
 
     async def get_by_email(self, email: str) -> User | None:
-        result = await self.session.execute(select(User).where(User.email == email.lower().strip()))
-        return result.scalar_one_or_none()
+        return await self._one(select(User).where(User.email == email.lower().strip()))
 
     async def get_by_mobile(self, mobile: str) -> User | None:
-        result = await self.session.execute(select(User).where(User.mobile == mobile.strip()))
-        return result.scalar_one_or_none()
+        return await self._one(select(User).where(User.mobile == mobile.strip()))
 
     async def list_users(
         self,
@@ -54,15 +47,13 @@ class UserRepository:
             query = query.where(User.role == role)
         if active_only:
             query = query.where(User.is_active.is_(True))
-        return int((await self.session.execute(query)).scalar_one())
+        return await self._count(query)
 
     async def create_user(self, user: User) -> User:
-        self.session.add(user)
-        await self.session.flush()
-        return user
+        return await self._add(user)
 
     async def update_last_login(self, user: User) -> None:
-        user.last_login_at = datetime.now(UTC)
+        user.last_login_at = utcnow()
         await self.session.flush()
 
     async def update_password_hash(self, user: User, password_hash: str) -> None:
@@ -73,20 +64,17 @@ class UserRepository:
         """Supervisors and executives who can work: in these teams plus ``me``, or (None) all."""
         query = select(User).where(
             User.role != UserRole.SALES_ADMINISTRATOR,
-            User.is_active.is_(True),
-            User.status == UserStatus.ACTIVE,
+            User.is_enabled,
         )
         if team_ids is not None:
             query = query.where(or_(User.team_id.in_(team_ids), User.id == me))
-        res = await self.session.execute(query.order_by(User.name, User.id))
-        return list(res.scalars().all())
+        return await self._all(query.order_by(User.name, User.id))
 
     async def count_active_admins(self, *, exclude_user_id: UUID | None = None) -> int:
         query = select(func.count(User.id)).where(
             User.role == UserRole.SALES_ADMINISTRATOR,
-            User.is_active.is_(True),
-            User.status == UserStatus.ACTIVE,
+            User.is_enabled,
         )
         if exclude_user_id is not None:
             query = query.where(User.id != exclude_user_id)
-        return int((await self.session.execute(query)).scalar_one())
+        return await self._count(query)

@@ -3,9 +3,10 @@
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.params import PageNumber, PageSize
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_roles
 from app.core.exceptions import NotFoundException
@@ -27,8 +28,8 @@ router = APIRouter(tags=["Notifications & Automation"])
 @router.get("/notifications", response_model=NotificationPage)
 async def inbox(
     unread_only: bool = False,
-    page: int = Query(1, ge=1),
-    page_size: int = Query(30, ge=1, le=100),
+    page: PageNumber = 1,
+    page_size: PageSize = 30,
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> NotificationPage:
@@ -126,8 +127,7 @@ async def run_task(
         action="AUTOMATION_RUN",
         entity_type="automation",
         entity_id=task,
-        actor_user_id=actor.id,
-        actor_role=actor.role.value,
+        actor=actor,
         new_values={"result": {k: str(v) for k, v in result.items()}},
     )
     await db.commit()

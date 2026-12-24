@@ -8,15 +8,16 @@ from datetime import date
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import as_utc, business_day_bounds_utc
-from app.core.exceptions import AppException, ForbiddenException, NotFoundException
+from app.core.exceptions import AppException, ForbiddenException, require_found
 from app.core.scope import resolve_scope
 from app.core.text_match import mask_phone
 from app.models.system import AuditLog
 from app.models.user import User, UserRole
+from app.repositories.base import paginate_rows
 from app.services.audit_service import AuditService
 
 MAX_EXPORT_ROWS = 50_000
@@ -103,19 +104,14 @@ class AuditQueryService:
 
     async def search(self, *, page: int, page_size: int, **filters: Any) -> tuple[list[dict], int]:
         q = self._filtered(**filters)
-        total = int(
-            (
-                await self.session.execute(select(func.count()).select_from(q.subquery()))
-            ).scalar_one()
+        rows, total = await paginate_rows(
+            self.session,
+            q,
+            order_by=(AuditLog.created_at.desc(), AuditLog.id),
+            page=page,
+            page_size=page_size,
         )
-        rows = (
-            await self.session.execute(
-                q.order_by(AuditLog.created_at.desc(), AuditLog.id)
-                .offset((page - 1) * page_size)
-                .limit(page_size)
-            )
-        ).all()
-        return [self._out(r, name, mask=False) for r, name in rows], total
+        return [self._out(r, name, mask=False) for r, name in rows.all()], total
 
     async def actions(self) -> list[str]:
         rows = await self.session.execute(
@@ -158,8 +154,7 @@ class AuditQueryService:
         await AuditService(self.session).record(
             action="AUDIT_EXPORTED",
             entity_type="audit",
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"rows": len(rows), "filters": {k: str(v) for k, v in filters.items() if v}},
         )
         await self.session.commit()
@@ -176,9 +171,9 @@ class AuditQueryService:
                 )
         elif actor.role != UserRole.SALES_ADMINISTRATOR:
             model, owner_field = mapping
-            record = await self.session.get(model, entity_id)
-            if record is None:
-                raise NotFoundException("Record not found", code="NOT_FOUND")
+            record = require_found(
+                await self.session.get(model, entity_id), "Record not found", "NOT_FOUND"
+            )
             scope = await resolve_scope(self.session, actor)
             extra = ()
             if entity_type == "follow_up":
