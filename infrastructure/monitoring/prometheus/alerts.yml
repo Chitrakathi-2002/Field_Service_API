@@ -1,0 +1,72 @@
+# Alert rules. They show in Prometheus (Alerts tab) and Grafana. No notification channel
+# (email/Slack via Alertmanager) is configured yet: add one when an on-call owner exists.
+groups:
+  - name: field-service
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.service }} is not responding to scrapes"
+
+      - alert: DatabaseDown
+        expr: pg_up == 0 or field_service_db_up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "PostgreSQL unreachable (from {{ $labels.service }})"
+
+      - alert: ApiHighErrorRate
+        expr: |
+          sum(rate(field_service_http_requests_total{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(field_service_http_requests_total[5m])), 0.001) > 0.05
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 5% of API requests are failing with 5xx"
+
+      - alert: ApiSlowRequests
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(field_service_http_request_duration_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "API p95 latency above 1s"
+
+      - alert: BackgroundJobsDead
+        expr: increase(field_service_jobs_processed_total{outcome="dead"}[15m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.job_type }} jobs failed permanently; see /api/v1/system/jobs?status=dead"
+
+      - alert: JobBacklog
+        expr: sum(field_service_jobs_in_queue{status=~"queued|retrying"}) > 100
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 100 background jobs waiting"
+
+      - alert: WorkerHeartbeatStale
+        expr: time() - field_service_worker_heartbeat_timestamp_seconds > 120
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Background worker has not reported for over 2 minutes"
+
+      - alert: SchedulerNotFiring
+        expr: time() - field_service_schedule_last_trigger_timestamp_seconds{schedule="scheduler-heartbeat"} > 300
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "Scheduler heartbeat has not fired for 5 minutes"
+
+      - alert: ContainerMemoryHigh
+        expr: |
+          container_memory_working_set_bytes{container_label_com_docker_compose_service!=""}
+            / clamp_min(container_spec_memory_limit_bytes, 1) > 0.9
+          and container_spec_memory_limit_bytes > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.container_label_com_docker_compose_service }} uses >90% of its memory limit"

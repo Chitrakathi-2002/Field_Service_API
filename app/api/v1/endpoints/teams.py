@@ -11,6 +11,7 @@ from app.schemas.team import (
     TeamCreate,
     TeamDetail,
     TeamMemberAssignRequest,
+    TeamPerson,
     TeamSummary,
     TeamUpdate,
     TerritorySummary,
@@ -41,15 +42,34 @@ async def get_my_team(
     return ApiResponse(data=team)
 
 
+@router.get("/my-teams", response_model=ApiResponse[list[TeamDetail]])
+async def get_my_teams(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[list[TeamDetail]]:
+    """Every team the user belongs to or supervises (a supervisor may lead several)."""
+    return ApiResponse(data=await TeamService(db).get_my_teams(actor=current_user))
+
+
+@router.get("/people", response_model=ApiResponse[list[TeamPerson]])
+async def list_people(
+    actor: User = Depends(require_roles(UserRole.SALES_ADMINISTRATOR, UserRole.SALES_SUPERVISOR)),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[list[TeamPerson]]:
+    """Active supervisors and executives the user manages, to assign work to."""
+    return ApiResponse(data=await TeamService(db).list_people(actor=actor))
+
+
 @router.get("", response_model=PaginatedResponse[TeamSummary])
 async def list_teams(
+    search: str | None = Query(None, max_length=100),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     _: User = Depends(require_roles(UserRole.SALES_ADMINISTRATOR)),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[TeamSummary]:
     """List all teams (Sales Administrator only)."""
-    items, total = await TeamService(db).list_teams(page=page, page_size=page_size)
+    items, total = await TeamService(db).list_teams(search=search, page=page, page_size=page_size)
     return PaginatedResponse(
         data=items,
         meta=PaginationMeta(page=page, page_size=page_size, total=total),
@@ -122,7 +142,27 @@ async def assign_team_member(
         team_id=team_id,
         user_id=payload.user_id,
         actor=actor,
+        transfer_records=payload.transfer_records,
         ip_address=ip,
         request_id=req_id,
+    )
+    return ApiResponse(data=user)
+
+
+@router.delete("/{team_id}/members/{user_id}", response_model=ApiResponse[UserSummary])
+async def remove_team_member(
+    team_id: UUID,
+    user_id: UUID,
+    request: Request,
+    actor: User = Depends(require_roles(UserRole.SALES_ADMINISTRATOR)),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[UserSummary]:
+    """Remove an executive from a team (Sales Administrator only)."""
+    user = await TeamService(db).remove_member(
+        team_id=team_id,
+        user_id=user_id,
+        actor=actor,
+        ip_address=request.client.host if request.client else None,
+        request_id=getattr(request.state, "request_id", None),
     )
     return ApiResponse(data=user)

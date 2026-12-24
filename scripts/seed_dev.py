@@ -4,17 +4,34 @@ import asyncio
 
 from sqlalchemy import select
 
+from app.core.config import settings
 from app.core.database import AsyncSessionLocal, engine
 from app.core.security import hash_password
-from app.models import billing, complaint, customer, lead, system, user, visit  # noqa: F401
+from app.models import (  # noqa: F401
+    auth,
+    billing,
+    complaint,
+    customer,
+    jobs,
+    lead,
+    system,
+    user,
+    visit,
+)
 from app.models.base import Base
 from app.models.customer import Customer, CustomerSegment, Product, ProductCategory, RiskLevel
 from app.models.user import Team, Territory, User, UserRole
 
 
 async def seed() -> None:
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    if settings.app_env == "production":
+        raise SystemExit("Refusing to seed known test accounts into a production environment.")
+    if settings.database_url.startswith("sqlite"):
+        # Local SQLite has no migrations; create the schema directly.
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+    # PostgreSQL: the schema comes from Alembic (`alembic upgrade head`), never create_all,
+    # so the database never ends up with tables Alembic does not know about.
 
     async with AsyncSessionLocal() as session:
         existing = (

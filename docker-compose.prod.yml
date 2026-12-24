@@ -1,0 +1,57 @@
+# Production overlay. Use explicitly (the dev override is then NOT loaded):
+#
+#   docker compose --env-file ../.env -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# Differences from development:
+# * The database is managed PostgreSQL (India region, per the hosting decision), so the local
+#   `db` container is disabled (profile `local-db`) and DATABASE_URL must be given in full.
+# * No Mailpit, Adminer, test runner, source mounts, reload, or published database port.
+# * APP_ENV=production: API docs and diagnostic endpoints are off; secrets are validated.
+# * The API listens on 127.0.0.1 only; a reverse proxy (Caddy, see INFRASTRUCTURE.md) terminates
+#   HTTPS and forwards to it. /metrics is on an internal port the proxy never routes.
+# * Images are tagged by version (APP_VERSION) so a rollback is "deploy the previous tag".
+
+x-prod-env: &prod-env
+  APP_ENV: production
+  DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL (managed PostgreSQL, sslmode required) in .env}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+services:
+  db:
+    profiles: [local-db]      # not started in production
+
+  migrate:
+    environment: *prod-env
+    depends_on: !reset {}
+    command: ["sh", "-c", "python -m scripts.wait_for_db --timeout 120 && alembic upgrade head"]
+
+  api:
+    environment: *prod-env
+    depends_on: !override
+      migrate: { condition: service_completed_successfully }
+    ports: !override
+      - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
+    deploy:
+      resources:
+        limits: { cpus: "1.0", memory: 768m }
+
+  worker:
+    environment: *prod-env
+    depends_on: !override
+      migrate: { condition: service_completed_successfully }
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 512m }
+
+  postgres-exporter:
+    environment:
+      DATA_SOURCE_URI: ${MONITORING_DB_URI:?Set MONITORING_DB_URI (host:port/db?sslmode=require)}
+      DATA_SOURCE_USER: ${MONITORING_DB_USER:?Use a read-only role with pg_monitor}
+      DATA_SOURCE_PASS: ${MONITORING_DB_PASSWORD:?}
+    depends_on: !reset {}
+
+  prometheus:
+    ports: !reset []          # reach Prometheus/Grafana through an SSH tunnel or VPN only
+  grafana:
+    ports: !override
+      - "127.0.0.1:${GRAFANA_HOST_PORT:-3000}:3000"

@@ -1,0 +1,35 @@
+# Prometheus scrape configuration for the salesapp stack (monitoring profile).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    stack: field-service
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: api
+    static_configs: [{ targets: ["api:9100"], labels: { service: api } }]
+  - job_name: worker
+    static_configs: [{ targets: ["worker:9101"], labels: { service: worker } }]
+  - job_name: postgres
+    static_configs: [{ targets: ["postgres-exporter:9187"], labels: { service: db } }]
+  - job_name: cadvisor
+    static_configs: [{ targets: ["cadvisor:8080"], labels: { service: cadvisor } }]
+    metric_relabel_configs:
+      # Keep only this project's containers and the series the dashboard uses.
+      - source_labels: [container_label_com_docker_compose_project]
+        regex: salesapp
+        action: keep
+      - source_labels: [__name__]
+        regex: container_(cpu_usage_seconds_total|memory_working_set_bytes|spec_memory_limit_bytes|last_seen|start_time_seconds)
+        action: keep
+  - job_name: loki
+    static_configs: [{ targets: ["loki:3100"], labels: { service: loki } }]
+  - job_name: alloy
+    static_configs: [{ targets: ["alloy:12345"], labels: { service: alloy } }]
+  - job_name: grafana
+    static_configs: [{ targets: ["grafana:3000"], labels: { service: grafana } }]
+  - job_name: prometheus
+    static_configs: [{ targets: ["localhost:9090"], labels: { service: prometheus } }]

@@ -68,6 +68,24 @@ async def test_invoice_auto_payment_and_collection(
     assert collect_res.status_code == 200
     assert collect_res.json()["data"]["status"] == "collected"
 
+    # Lists carry names for display, and what is still to collect comes before what is not
+    second = await client.post(
+        "/api/v1/invoices",
+        headers=headers,
+        json={
+            "customer_id": str(customer.id),
+            "invoice_date": "2030-01-01",
+            "items": [{"product_sku": "POLY-001", "quantity": 1}],
+        },
+    )
+    assert second.status_code == 201
+    payments = (await client.get("/api/v1/payments", headers=headers)).json()["data"]
+    assert [p["status"] for p in payments] == ["pending", "collected"]
+    assert payments[0]["customer_name"] == customer.company_name
+    assert payments[0]["invoice_number"] == second.json()["data"]["invoice_number"]
+    invoices = (await client.get("/api/v1/invoices", headers=headers)).json()["data"]
+    assert {i["customer_name"] for i in invoices} == {customer.company_name}
+
 
 @pytest.mark.asyncio
 async def test_expense_approval_rbac_and_complaint_comments(
@@ -125,6 +143,19 @@ async def test_expense_approval_rbac_and_complaint_comments(
     )
     assert approve_res.status_code == 200
     assert approve_res.json()["data"]["status"] == "approved"
+
+    # A decided claim cannot be flipped afterwards
+    again = await client.post(
+        f"/api/v1/expenses/{expense_id}/decide",
+        headers={"Authorization": f"Bearer {sup_token}"},
+        json={"approved": False},
+    )
+    assert again.status_code == 409
+    assert again.json()["error"]["code"] == "ALREADY_DECIDED"
+
+    # The approver sees who the claim belongs to
+    claims = await client.get("/api/v1/expenses", headers={"Authorization": f"Bearer {sup_token}"})
+    assert claims.json()["data"][0]["user_name"] == exec_user.name
 
     # Exec logs complaint and adds comment
     cmp_res = await client.post(

@@ -1,4 +1,6 @@
 import asyncio
+import logging
+import os
 from logging.config import fileConfig
 
 from sqlalchemy import pool
@@ -7,11 +9,28 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from alembic import context
 from app.core.config import get_settings
-from app.models import billing, complaint, customer, lead, system, user, visit  # noqa: F401
+from app.models import (  # noqa: F401
+    auth,
+    billing,
+    complaint,
+    customer,
+    jobs,
+    lead,
+    system,
+    user,
+    visit,
+)
 from app.models.base import Base
 
 config = context.config
-if config.config_file_name is not None:
+if os.getenv("LOG_FORMAT") == "json":
+    # In containers: the same structured JSON lines as the API and worker.
+    from app.core.logging import configure_logging
+
+    _s = get_settings()
+    configure_logging(service=os.getenv("SERVICE_NAME", "migrate"), environment=_s.app_env)
+    logging.getLogger("alembic").setLevel(logging.INFO)
+elif config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata

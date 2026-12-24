@@ -1,7 +1,7 @@
-from datetime import UTC, datetime
-
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import business_today
+from app.core.scope import resolve_scope
 from app.models.user import User, UserRole
 from app.repositories.field_ops_repository import FieldOpsRepository
 from app.repositories.team_repository import TeamRepository
@@ -11,17 +11,18 @@ from app.schemas.dashboard import DashboardMetric, DashboardResponse
 
 class DashboardService:
     def __init__(self, session: AsyncSession) -> None:
+        self.session = session
         self.user_repo = UserRepository(session)
         self.team_repo = TeamRepository(session)
         self.ops_repo = FieldOpsRepository(session)
 
     async def get_dashboard(self, *, current_user: User) -> DashboardResponse:
-        today = datetime.now(UTC).date()
-        todays_visits = await self.ops_repo.count_visits_for_date(
-            actor=current_user, target_date=today
-        )
-        total_customers = await self.ops_repo.count_customers(actor=current_user)
-        active_leads = await self.ops_repo.count_active_leads(actor=current_user)
+        # "Today" is the business-local day (e.g. IST), not the UTC date.
+        today = business_today()
+        scope = await resolve_scope(self.session, current_user)
+        todays_visits = await self.ops_repo.count_visits_for_date(scope=scope, target_date=today)
+        total_customers = await self.ops_repo.count_customers(scope=scope)
+        active_leads = await self.ops_repo.count_active_leads(scope=scope)
 
         if current_user.role == UserRole.SALES_ADMINISTRATOR:
             total_users = await self.user_repo.count_by_role(active_only=False)
@@ -42,13 +43,22 @@ class DashboardService:
             )
 
         if current_user.role == UserRole.SALES_SUPERVISOR:
-            team = await self.team_repo.get_by_supervisor(current_user.id)
-            if team is None and current_user.team_id is not None:
-                team = await self.team_repo.get_by_id(current_user.team_id)
-            member_count = len(team.members) if team else 0
+            teams = await self.team_repo.list_by_ids(scope.team_ids)
+            member_count = sum(
+                1
+                for t in teams
+                for m in t.members
+                if m.role == UserRole.FIELD_SALES_EXECUTIVE and m.is_active
+            )
+            if not teams:
+                label = "Unassigned Team"
+            elif len(teams) == 1:
+                label = teams[0].name
+            else:
+                label = f"{len(teams)} teams"
             return DashboardResponse(
                 role=current_user.role,
-                scope_label=team.name if team else "Unassigned Team",
+                scope_label=label,
                 metrics=[
                     DashboardMetric(
                         key="team_members", label="Team Members", value=str(member_count)

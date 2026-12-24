@@ -36,7 +36,9 @@ class InvoiceSummary(BaseModel):
     id: UUID
     invoice_number: str
     customer_id: UUID
+    customer_name: str | None = None
     user_id: UUID
+    user_name: str | None = None
     invoice_date: date
     total_amount: Decimal
     items: list[InvoiceItemSummary] = []
@@ -47,7 +49,9 @@ class PaymentSummary(BaseModel):
 
     id: UUID
     customer_id: UUID
+    customer_name: str | None = None
     invoice_id: UUID
+    invoice_number: str | None = None
     due_amount: Decimal
     payment_terms: str
     due_date: date
@@ -77,6 +81,7 @@ class ExpenseClaimSummary(BaseModel):
 
     id: UUID
     user_id: UUID
+    user_name: str | None = None
     team_id: UUID | None = None
     category: ExpenseCategory
     amount: Decimal
@@ -113,6 +118,7 @@ class ComplaintCommentSummary(BaseModel):
 
     id: UUID
     user_id: UUID
+    user_name: str | None = None
     comment: str
     created_at: datetime
 
@@ -123,7 +129,9 @@ class ComplaintSummary(BaseModel):
     id: UUID
     complaint_number: str
     customer_id: UUID
+    customer_name: str | None = None
     user_id: UUID
+    user_name: str | None = None
     product_sku: str
     batch_number: str
     complaint_type: ComplaintType

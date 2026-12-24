@@ -1,16 +1,37 @@
+import os
 from collections.abc import AsyncGenerator
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.database import get_db
+from app.core.rate_limit import limiter
 from app.core.security import hash_password
 from app.main import app
 from app.models.base import Base
 from app.models.user import Team, Territory, User, UserRole
 
-TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
+# Default: fast in-memory SQLite. Set TEST_DATABASE_URL to a disposable PostgreSQL database to
+# run the same suite against the production engine (enums, FK RESTRICT, row locks).
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL", "sqlite+aiosqlite:///:memory:")
+
+# The suite DROPS every table in that database. Refuse anything that does not look disposable,
+# so pointing it at the development or production database by mistake cannot destroy data.
+if not TEST_DATABASE_URL.startswith("sqlite"):
+    _db_name = make_url(TEST_DATABASE_URL).database or ""
+    if "test" not in _db_name.lower():
+        raise RuntimeError(
+            f"TEST_DATABASE_URL database '{_db_name}' does not contain 'test'. The test suite "
+            "drops all tables; use a dedicated, disposable database (e.g. field_service_test)."
+        )
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter() -> None:
+    """The in-process limiter is module-global; isolate tests from each other."""
+    limiter.reset()
 
 
 @pytest.fixture
@@ -23,6 +44,9 @@ async def db_session() -> AsyncGenerator[AsyncSession, None]:
     async with session_factory() as session:
         yield session
 
+    if not TEST_DATABASE_URL.startswith("sqlite"):
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
     await engine.dispose()
 
 

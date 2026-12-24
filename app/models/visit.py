@@ -5,10 +5,13 @@ from uuid import UUID
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -33,6 +36,15 @@ class FollowUpType(StrEnum):
     PAYMENT = "payment"
     COMPLAINT = "complaint"
     SAMPLE = "sample"
+
+
+class VerificationStatus(StrEnum):
+    VERIFIED = "verified"
+    OUTSIDE_RADIUS = "outside_radius"
+    CUSTOMER_UNLOCATED = "customer_unlocated"
+    MOCK_LOCATION_SUSPECTED = "mock_location_suspected"
+    LOW_ACCURACY = "low_accuracy"
+    NO_LOCATION = "no_location"
 
 
 class FollowUpStatus(StrEnum):
@@ -74,13 +86,29 @@ class Visit(UUIDTimestampMixin, Base):
         default=VisitStatus.PENDING,
         nullable=False,
     )
+    location_accuracy_m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    is_mocked: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    distance_from_customer_m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    verification_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
 
 
 class FollowUp(UUIDTimestampMixin, Base):
     __tablename__ = "follow_ups"
+    __table_args__ = (
+        CheckConstraint(
+            "(customer_id IS NOT NULL) <> (lead_id IS NOT NULL)", name="ck_follow_ups_one_target"
+        ),
+        Index("ix_follow_ups_assignee_due", "assigned_to_user_id", "scheduled_date", "status"),
+    )
 
-    customer_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("customers.id", ondelete="CASCADE"), nullable=False
+    # Exactly one of customer_id / lead_id is set (enforced by a CHECK constraint).
+    customer_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("customers.id", ondelete="CASCADE"), nullable=True
+    )
+    lead_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("leads.id", ondelete="CASCADE"), nullable=True, index=True
     )
     user_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
@@ -109,3 +137,5 @@ class FollowUp(UUIDTimestampMixin, Base):
         default=FollowUpStatus.SCHEDULED,
         nullable=False,
     )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    outcome: Mapped[str | None] = mapped_column(Text, nullable=True)

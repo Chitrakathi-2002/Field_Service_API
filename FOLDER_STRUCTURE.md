@@ -84,6 +84,9 @@ Field_Service_API/
 │   │   ├── audit_service.py                 # [Phase 1] Reusable audit event recorder
 │   │   └── <feature>_service.py             # [Planned] Domain workflows & transaction commits
 │   │
+│   ├── jobs/                                # Background jobs (PostgreSQL queue): queue, registry, handlers, scheduler
+│   ├── worker.py                            # Worker process: runs jobs + schedules (python -m app.worker)
+│   │
 │   └── api/
 │       └── v1/
 │           ├── router.py                    # [Phase 1] Aggregates all v1 routers under /api/v1
@@ -119,6 +122,12 @@ Field_Service_API/
 ├── alembic.ini                              # [Phase 1] Alembic configuration
 └── pyproject.toml                           # [Phase 1] Dependencies, pytest, and ruff lint/format rules
 ```
+
+---
+
+### Container infrastructure
+
+`infrastructure/` holds the Dockerfile (`docker/`), monitoring configuration (`monitoring/`: Prometheus, Grafana, Loki, Alloy) and operational scripts (`scripts/`: start, backup, restore, test runners). The compose files live at the repository root. See [INFRASTRUCTURE.md](INFRASTRUCTURE.md).
 
 ---
 

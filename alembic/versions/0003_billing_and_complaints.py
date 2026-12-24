@@ -187,3 +187,12 @@ def downgrade() -> None:
     op.drop_table("payments")
     op.drop_table("invoice_items")
     op.drop_table("invoices")
+    for enum_name in (
+        "media_type",
+        "complaint_status",
+        "complaint_type",
+        "expense_status",
+        "expense_category",
+        "payment_status",
+    ):
+        sa.Enum(name=enum_name).drop(op.get_bind(), checkfirst=True)
