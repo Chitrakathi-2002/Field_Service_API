@@ -4,11 +4,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.params import PageNumber, PageSize, SearchText
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models.user import User
 from app.models.visit import VisitStatus
-from app.schemas.common import ApiResponse, PaginatedResponse, PaginationMeta
+from app.schemas.common import ApiResponse, PaginatedResponse, paginated
 from app.schemas.field_ops import (
     FollowUpComplete,
     FollowUpCreate,
@@ -27,9 +28,9 @@ async def list_visits(
     visit_date: date | None = None,
     customer_id: UUID | None = None,
     status_filter: VisitStatus | None = Query(None, alias="status"),
-    search: str | None = Query(None, max_length=100),
-    page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=100),
+    search: SearchText = None,
+    page: PageNumber = 1,
+    page_size: PageSize = 50,
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[VisitSummary]:
@@ -42,10 +43,7 @@ async def list_visits(
         page=page,
         page_size=page_size,
     )
-    return PaginatedResponse(
-        data=items,
-        meta=PaginationMeta(page=page, page_size=page_size, total=total),
-    )
+    return paginated(items, page=page, page_size=page_size, total=total)
 
 
 @router.post(
@@ -78,8 +76,8 @@ async def list_follow_ups(
     customer_id: UUID | None = None,
     lead_id: UUID | None = None,
     due: str | None = Query(None, pattern="^(overdue|today|upcoming|done)$"),
-    page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=100),
+    page: PageNumber = 1,
+    page_size: PageSize = 50,
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[FollowUpSummary]:
@@ -91,9 +89,7 @@ async def list_follow_ups(
         page=page,
         page_size=page_size,
     )
-    return PaginatedResponse(
-        data=items, meta=PaginationMeta(page=page, page_size=page_size, total=total)
-    )
+    return paginated(items, page=page, page_size=page_size, total=total)
 
 
 @router.post(

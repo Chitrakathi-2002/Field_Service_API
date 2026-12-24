@@ -14,14 +14,16 @@ from app.core.config import settings as app_settings
 from app.core.formatting import format_inr
 from app.models.billing import ExpenseClaim, ExpenseStatus, Payment, PaymentStatus
 from app.models.customer import Customer
-from app.models.lead import Lead, LeadStatus
+from app.models.lead import CLOSED_LEAD_STATUSES, Lead
 from app.models.notification import NotificationCategory as Cat
 from app.models.notification import NotificationPriority
 from app.models.performance import SalesTarget
 from app.models.tracking import Attendance, AttendanceStatus, GeofenceEvent
-from app.models.user import Team, User, UserRole, UserStatus
+from app.models.user import Team, User, UserRole
 from app.models.visit import FollowUp, FollowUpStatus, Visit, VisitStatus
+from app.repositories.team_repository import TeamRepository
 from app.services.calendar_service import load_calendar, period_bounds
+from app.services.name_lookup import names_by_id
 from app.services.notification_service import NotificationService
 
 
@@ -30,7 +32,7 @@ def _local(now: datetime) -> datetime:
 
 
 async def _active_users(session: AsyncSession, role: UserRole | None = None) -> list[User]:
-    q = select(User).where(User.is_active.is_(True), User.status == UserStatus.ACTIVE)
+    q = select(User).where(User.is_enabled)
     if role is not None:
         q = q.where(User.role == role)
     return list((await session.execute(q)).scalars().all())
@@ -41,13 +43,6 @@ async def _supervisors_by_team(session: AsyncSession) -> dict[UUID, UUID]:
         select(Team.id, Team.supervisor_id).where(Team.supervisor_id.is_not(None))
     )
     return {t: s for t, s in rows.all() if s is not None}
-
-
-async def _names(session: AsyncSession, model, ids: set) -> dict:
-    if not ids:
-        return {}
-    col = model.company_name
-    return dict((await session.execute(select(model.id, col).where(model.id.in_(ids)))).all())
 
 
 # ---------------------------------------------------------------------- follow-ups
@@ -69,8 +64,12 @@ async def followup_reminders(session: AsyncSession, now: datetime | None = None)
         .scalars()
         .all()
     )
-    customers = await _names(session, Customer, {f.customer_id for f in rows if f.customer_id})
-    leads = await _names(session, Lead, {f.lead_id for f in rows if f.lead_id})
+    customers = await names_by_id(
+        session, Customer.id, Customer.company_name, {f.customer_id for f in rows if f.customer_id}
+    )
+    leads = await names_by_id(
+        session, Lead.id, Lead.company_name, {f.lead_id for f in rows if f.lead_id}
+    )
     created = 0
     for f in rows:
         due = datetime.combine(f.scheduled_date, f.scheduled_time, tzinfo=app_settings.tz)
@@ -347,7 +346,7 @@ async def stale_hot_leads(session: AsyncSession, now: datetime | None = None) ->
             await session.execute(
                 select(Lead).where(
                     Lead.score_band == "hot",
-                    Lead.status.notin_([LeadStatus.CONVERTED, LeadStatus.LOST]),
+                    Lead.status.notin_(CLOSED_LEAD_STATUSES),
                 )
             )
         )
@@ -412,7 +411,9 @@ async def visits_still_open(session: AsyncSession, now: datetime | None = None) 
             continue
         if now - exited < timedelta(minutes=minutes):
             continue
-        name = (await _names(session, Customer, {v.customer_id})).get(v.customer_id, "the customer")
+        name = (
+            await names_by_id(session, Customer.id, Customer.company_name, {v.customer_id})
+        ).get(v.customer_id, "the customer")
         res = await svc.notify(
             user_id=v.user_id,
             category=Cat.VISITS.value,
@@ -438,9 +439,7 @@ async def notify_expense_submitted(session: AsyncSession, claim: ExpenseClaim) -
     """Immediate notice to the claimant's supervisor (called when a claim is created)."""
     if claim.team_id is None:
         return
-    sup = (
-        await session.execute(select(Team.supervisor_id).where(Team.id == claim.team_id))
-    ).scalar_one_or_none()
+    sup = await TeamRepository(session).supervisor_id_of(claim.team_id)
     if sup is None or sup == claim.user_id:
         return
     owner = await session.get(User, claim.user_id)
@@ -515,7 +514,7 @@ async def invoice_overdue(session: AsyncSession, now: datetime | None = None) ->
         .all()
     )
     ids = {p.customer_id for p in rows}
-    customers = await _names(session, Customer, ids)
+    customers = await names_by_id(session, Customer.id, Customer.company_name, ids)
     # The executive who looks after the customer collects, whoever raised the invoice.
     owners = dict(
         (

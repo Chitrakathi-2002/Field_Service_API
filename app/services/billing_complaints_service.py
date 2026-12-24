@@ -1,16 +1,17 @@
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import utcnow
 from app.core.exceptions import (
     AppException,
     ConflictException,
     ForbiddenException,
-    NotFoundException,
+    require_found,
 )
-from app.core.scope import DataScope, resolve_scope
+from app.core.scope import resolve_scope
 from app.models.billing import (
     ExpenseClaim,
     ExpenseStatus,
@@ -38,6 +39,7 @@ from app.schemas.billing_complaints import (
     PaymentSummary,
 )
 from app.services.audit_service import AuditService
+from app.services.customer_access import customer_for_new_record
 from app.services.name_lookup import attach_names
 from app.services.notices import Notices
 
@@ -48,13 +50,6 @@ class BillingComplaintsService:
         self.repo = BillingComplaintsRepository(session)
         self.ops_repo = FieldOpsRepository(session)
         self.audit = AuditService(session)
-
-    async def _assert_access(
-        self, *, actor: User, owner_id: UUID | None, team_id: UUID | None
-    ) -> DataScope:
-        scope = await resolve_scope(self.session, actor)
-        scope.assert_access(owner_id=owner_id, team_id=team_id)
-        return scope
 
     async def _customer_of(self, record: Payment | Complaint, actor: User) -> Customer:
         """The record's customer, once the actor is known to have access: they recorded it, look
@@ -91,25 +86,18 @@ class BillingComplaintsService:
         return await attach_names(self.session, summaries), total
 
     async def create_invoice(self, *, payload: InvoiceCreate, actor: User) -> InvoiceSummary:
-        customer = await self.ops_repo.get_customer(payload.customer_id)
-        if customer is None:
-            raise NotFoundException("Customer not found", code="CUSTOMER_NOT_FOUND")
-        if customer.archived_at is not None:
-            raise ConflictException(
-                "This customer is archived. Restore it first.", code="CUSTOMER_ARCHIVED"
-            )
-        await self._assert_access(
-            actor=actor, owner_id=customer.assigned_user_id, team_id=customer.team_id
+        customer, _ = await customer_for_new_record(
+            self.session, customer_id=payload.customer_id, actor=actor
         )
 
         total = Decimal("0.00")
         line_items: list[InvoiceItem] = []
         for item in payload.items:
-            product = await self.ops_repo.get_product_by_sku(item.product_sku)
-            if product is None:
-                raise NotFoundException(
-                    f"Product {item.product_sku} not found", code="PRODUCT_NOT_FOUND"
-                )
+            product = require_found(
+                await self.ops_repo.get_product_by_sku(item.product_sku),
+                f"Product {item.product_sku} not found",
+                "PRODUCT_NOT_FOUND",
+            )
             amount = product.rate * item.quantity
             total += amount
             line_items.append(
@@ -150,8 +138,7 @@ class BillingComplaintsService:
             action="INVOICE_CREATED",
             entity_type="invoice",
             entity_id=str(invoice.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"invoice_number": invoice.invoice_number, "total_amount": str(total)},
         )
         await self.session.commit()
@@ -180,9 +167,9 @@ class BillingComplaintsService:
     async def collect_payment(
         self, *, payment_id: UUID, collected_amount: Decimal, actor: User
     ) -> PaymentSummary:
-        payment = await self.repo.get_payment(payment_id)
-        if payment is None:
-            raise NotFoundException("Payment not found", code="PAYMENT_NOT_FOUND")
+        payment = require_found(
+            await self.repo.get_payment(payment_id), "Payment not found", "PAYMENT_NOT_FOUND"
+        )
         await self._customer_of(payment, actor)
 
         if payment.status == PaymentStatus.COLLECTED:
@@ -194,7 +181,7 @@ class BillingComplaintsService:
                 code="AMOUNT_EXCEEDS_DUE",
             )
         payment.collected_amount = payment.collected_amount + collected_amount
-        payment.collected_date = datetime.now(UTC)
+        payment.collected_date = utcnow()
         payment.status = (
             PaymentStatus.COLLECTED
             if payment.collected_amount >= payment.due_amount
@@ -204,8 +191,7 @@ class BillingComplaintsService:
             action="PAYMENT_COLLECTED",
             entity_type="payment",
             entity_id=str(payment.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={
                 "amount": str(collected_amount),
                 "total_collected": str(payment.collected_amount),
@@ -251,8 +237,7 @@ class BillingComplaintsService:
             action="EXPENSE_CREATED",
             entity_type="expense",
             entity_id=str(claim.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"amount": str(claim.amount), "category": claim.category.value},
         )
         from app.services.notification_rules import notify_expense_submitted
@@ -269,9 +254,9 @@ class BillingComplaintsService:
                 "Executives cannot approve expense claims", code="ROLE_FORBIDDEN"
             )
 
-        claim = await self.repo.get_expense(expense_id)
-        if claim is None:
-            raise NotFoundException("Expense claim not found", code="EXPENSE_NOT_FOUND")
+        claim = require_found(
+            await self.repo.get_expense(expense_id), "Expense claim not found", "EXPENSE_NOT_FOUND"
+        )
 
         if actor.role == UserRole.SALES_SUPERVISOR:
             scope = await resolve_scope(self.session, actor)
@@ -293,14 +278,13 @@ class BillingComplaintsService:
 
         claim.status = ExpenseStatus.APPROVED if payload.approved else ExpenseStatus.REJECTED
         claim.approved_by = actor.id
-        claim.approved_at = datetime.now(UTC)
+        claim.approved_at = utcnow()
         claim.rejection_reason = None if payload.approved else payload.rejection_reason
         await self.audit.record(
             action="EXPENSE_DECIDED",
             entity_type="expense_claim",
             entity_id=str(claim.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"status": claim.status.value},
         )
         await Notices(self.session).expense_decided(claim, actor)
@@ -330,18 +314,14 @@ class BillingComplaintsService:
         return summaries, total
 
     async def create_complaint(self, *, payload: ComplaintCreate, actor: User) -> ComplaintSummary:
-        customer = await self.ops_repo.get_customer(payload.customer_id)
-        if customer is None:
-            raise NotFoundException("Customer not found", code="CUSTOMER_NOT_FOUND")
-        if customer.archived_at is not None:
-            raise ConflictException(
-                "This customer is archived. Restore it first.", code="CUSTOMER_ARCHIVED"
-            )
-        await self._assert_access(
-            actor=actor, owner_id=customer.assigned_user_id, team_id=customer.team_id
+        customer, _ = await customer_for_new_record(
+            self.session, customer_id=payload.customer_id, actor=actor
         )
-        if await self.ops_repo.get_product_by_sku(payload.product_sku) is None:
-            raise NotFoundException("Product SKU not found", code="PRODUCT_NOT_FOUND")
+        require_found(
+            await self.ops_repo.get_product_by_sku(payload.product_sku),
+            "Product SKU not found",
+            "PRODUCT_NOT_FOUND",
+        )
 
         complaint = Complaint(
             complaint_number=f"CMP-{uuid4().hex[:8].upper()}",
@@ -360,8 +340,7 @@ class BillingComplaintsService:
             action="COMPLAINT_CREATED",
             entity_type="complaint",
             entity_id=str(complaint.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={
                 "complaint_number": complaint.complaint_number,
                 "customer_id": str(customer.id),
@@ -377,9 +356,11 @@ class BillingComplaintsService:
     async def update_complaint_status(
         self, *, complaint_id: UUID, payload: ComplaintStatusUpdate, actor: User
     ) -> ComplaintSummary:
-        complaint = await self.repo.get_complaint(complaint_id)
-        if complaint is None:
-            raise NotFoundException("Complaint not found", code="COMPLAINT_NOT_FOUND")
+        complaint = require_found(
+            await self.repo.get_complaint(complaint_id),
+            "Complaint not found",
+            "COMPLAINT_NOT_FOUND",
+        )
         customer = await self._customer_of(complaint, actor)
 
         old_status = complaint.status.value
@@ -389,8 +370,7 @@ class BillingComplaintsService:
             action="COMPLAINT_UPDATED",
             entity_type="complaint",
             entity_id=str(complaint.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             old_values={"status": old_status},
             new_values={"status": payload.status.value, "is_escalated": payload.is_escalated},
         )
@@ -398,7 +378,7 @@ class BillingComplaintsService:
             complaint.resolution_notes = payload.resolution_notes
         if payload.is_escalated is not None:
             complaint.is_escalated = payload.is_escalated
-            complaint.escalated_at = datetime.now(UTC) if payload.is_escalated else None
+            complaint.escalated_at = utcnow() if payload.is_escalated else None
         if newly_escalated or payload.status.value != old_status:
             await Notices(self.session).complaint_changed(
                 complaint,
@@ -414,9 +394,11 @@ class BillingComplaintsService:
     async def add_complaint_comment(
         self, *, complaint_id: UUID, payload: ComplaintCommentCreate, actor: User
     ) -> ComplaintCommentSummary:
-        complaint = await self.repo.get_complaint(complaint_id)
-        if complaint is None:
-            raise NotFoundException("Complaint not found", code="COMPLAINT_NOT_FOUND")
+        complaint = require_found(
+            await self.repo.get_complaint(complaint_id),
+            "Complaint not found",
+            "COMPLAINT_NOT_FOUND",
+        )
         customer = await self._customer_of(complaint, actor)
 
         comment = ComplaintComment(
@@ -430,8 +412,7 @@ class BillingComplaintsService:
             action="COMPLAINT_COMMENTED",
             entity_type="complaint",
             entity_id=str(complaint.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
         )
         await Notices(self.session).complaint_changed(
             complaint, customer, actor, "New comment", comment.comment

@@ -120,6 +120,9 @@ class AlertStatus(StrEnum):
     CLOSED = "closed"  # the period ended while the alert was still open or acknowledged
 
 
+ACTIVE_ALERT_STATUSES = (AlertStatus.OPEN.value, AlertStatus.ACKNOWLEDGED.value)
+
+
 class PerformanceAlert(UUIDTimestampMixin, Base):
     __tablename__ = "performance_alerts"
     __table_args__ = (

@@ -3,11 +3,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.params import PageNumber, PageSize
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models.customer import CustomerSegment
 from app.models.user import User
-from app.schemas.common import ApiResponse, MessageResponse, PaginatedResponse, PaginationMeta
+from app.schemas.common import ApiResponse, MessageResponse, PaginatedResponse, paginated
 from app.schemas.field_ops import (
     CustomerCreate,
     CustomerSummary,
@@ -29,8 +30,8 @@ async def list_products(
 
 @router.get("/customers", response_model=PaginatedResponse[CustomerSummary])
 async def list_customers(
-    page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=100),
+    page: PageNumber = 1,
+    page_size: PageSize = 20,
     search: str | None = None,
     segment: CustomerSegment | None = None,
     status_filter: str | None = Query(None, alias="status"),
@@ -49,10 +50,7 @@ async def list_customers(
         include_archived=include_archived,
         archived=archived,
     )
-    return PaginatedResponse(
-        data=items,
-        meta=PaginationMeta(page=page, page_size=page_size, total=total),
-    )
+    return paginated(items, page=page, page_size=page_size, total=total)
 
 
 @router.post(

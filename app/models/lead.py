@@ -19,6 +19,9 @@ class LeadStatus(StrEnum):
     LOST = "lost"
 
 
+CLOSED_LEAD_STATUSES = (LeadStatus.CONVERTED, LeadStatus.LOST)
+
+
 class TrialStatus(StrEnum):
     RUNNING = "running"
     PASSED = "passed"

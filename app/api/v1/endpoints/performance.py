@@ -6,11 +6,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.params import FromDate, PageNumber, PageSize, ToDate
 from app.core.clock import business_today
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models.user import User
-from app.schemas.common import ApiResponse, MessageResponse, PaginatedResponse, PaginationMeta
+from app.schemas.common import ApiResponse, MessageResponse, PaginatedResponse, paginated
 from app.schemas.premium import (
     AlertAcknowledge,
     TargetCopy,
@@ -42,8 +43,8 @@ async def list_targets(
     period_type: str = Query("month", pattern="^(week|month)$"),
     period_start: date | None = None,
     kind: str | None = Query(None, pattern="^(team|individual)$"),
-    page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=100),
+    page: PageNumber = 1,
+    page_size: PageSize = 50,
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[dict]:
@@ -57,9 +58,7 @@ async def list_targets(
         page=page,
         page_size=page_size,
     )
-    return PaginatedResponse(
-        data=items, meta=PaginationMeta(page=page, page_size=page_size, total=total)
-    )
+    return paginated(items, page=page, page_size=page_size, total=total)
 
 
 @router.post("/targets", response_model=ApiResponse[dict], status_code=status.HTTP_201_CREATED)
@@ -150,8 +149,8 @@ async def copy_previous_targets(
 # ---------------------------------------------------------------------- analytics
 @router.get("/analytics/kpis", response_model=ApiResponse[dict])
 async def analytics_kpis(
-    from_date: date | None = Query(None, alias="from"),
-    to_date: date | None = Query(None, alias="to"),
+    from_date: FromDate = None,
+    to_date: ToDate = None,
     team_id: UUID | None = None,
     user_id: UUID | None = None,
     actor: User = Depends(get_current_user),
@@ -168,8 +167,8 @@ async def analytics_kpis(
 @router.get("/analytics/leaderboard", response_model=ApiResponse[dict])
 async def analytics_leaderboard(
     metric: str = "revenue_invoiced",
-    from_date: date | None = Query(None, alias="from"),
-    to_date: date | None = Query(None, alias="to"),
+    from_date: FromDate = None,
+    to_date: ToDate = None,
     team_id: UUID | None = None,
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -184,8 +183,8 @@ async def analytics_leaderboard(
 
 @router.get("/analytics/teams", response_model=ApiResponse[list[dict]])
 async def analytics_teams(
-    from_date: date | None = Query(None, alias="from"),
-    to_date: date | None = Query(None, alias="to"),
+    from_date: FromDate = None,
+    to_date: ToDate = None,
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[list[dict]]:
@@ -197,8 +196,8 @@ async def analytics_teams(
 
 @router.get("/analytics/members", response_model=ApiResponse[list[dict]])
 async def analytics_members(
-    from_date: date | None = Query(None, alias="from"),
-    to_date: date | None = Query(None, alias="to"),
+    from_date: FromDate = None,
+    to_date: ToDate = None,
     team_id: UUID | None = None,
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -213,8 +212,8 @@ async def analytics_members(
 
 @router.get("/analytics/funnel", response_model=ApiResponse[dict])
 async def analytics_funnel(
-    from_date: date | None = Query(None, alias="from"),
-    to_date: date | None = Query(None, alias="to"),
+    from_date: FromDate = None,
+    to_date: ToDate = None,
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[dict]:
@@ -256,8 +255,8 @@ async def analytics_ageing(
 
 @router.get("/analytics/cities", response_model=ApiResponse[list[dict]])
 async def analytics_cities(
-    from_date: date | None = Query(None, alias="from"),
-    to_date: date | None = Query(None, alias="to"),
+    from_date: FromDate = None,
+    to_date: ToDate = None,
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[list[dict]]:
@@ -285,8 +284,8 @@ async def forecast(
 async def list_alerts(
     status_filter: str | None = Query("active", alias="status"),
     user_id: UUID | None = None,
-    page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=100),
+    page: PageNumber = 1,
+    page_size: PageSize = 50,
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[dict]:
@@ -297,9 +296,7 @@ async def list_alerts(
         page=page,
         page_size=page_size,
     )
-    return PaginatedResponse(
-        data=items, meta=PaginationMeta(page=page, page_size=page_size, total=total)
-    )
+    return paginated(items, page=page, page_size=page_size, total=total)
 
 
 @router.post("/alerts/{alert_id}/acknowledge", response_model=ApiResponse[dict])

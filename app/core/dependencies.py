@@ -1,8 +1,9 @@
 from collections.abc import Callable
+from dataclasses import dataclass
 from uuid import UUID
 
 import jwt
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +17,26 @@ from app.models.user import User, UserRole, UserStatus
 from app.repositories.user_repository import UserRepository
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+@dataclass(frozen=True, slots=True)
+class RequestInfo:
+    """Where a request came from, as stored with administrator actions in the audit trail."""
+
+    ip_address: str | None
+    request_id: str | None
+
+
+def request_id_of(request: Request) -> str | None:
+    return getattr(request.state, "request_id", None)
+
+
+async def request_info(request: Request) -> RequestInfo:
+    """An unknown address is None here; sign-in uses ``rate_limit.client_ip`` ("unknown")."""
+    return RequestInfo(
+        ip_address=request.client.host if request.client else None,
+        request_id=request_id_of(request),
+    )
 
 
 async def get_current_user(

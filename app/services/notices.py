@@ -17,7 +17,8 @@ from app.models.customer import Customer
 from app.models.lead import Lead
 from app.models.notification import NotificationCategory as Cat
 from app.models.performance import SalesTarget
-from app.models.user import Team, User, UserRole, UserStatus
+from app.models.user import Team, User, UserRole
+from app.repositories.team_repository import TeamRepository
 from app.services.notification_service import NotificationService
 
 
@@ -55,15 +56,13 @@ class Notices:
     async def _supervisor(self, team_id: UUID | None) -> UUID | None:
         if team_id is None:
             return None
-        res = await self.session.execute(select(Team.supervisor_id).where(Team.id == team_id))
-        return res.scalar_one_or_none()
+        return await TeamRepository(self.session).supervisor_id_of(team_id)
 
     async def access_requested(self, user: User) -> None:
         admins = await self.session.execute(
             select(User.id).where(
                 User.role == UserRole.SALES_ADMINISTRATOR,
-                User.is_active.is_(True),
-                User.status == UserStatus.ACTIVE,
+                User.is_enabled,
             )
         )
         await self._tell(

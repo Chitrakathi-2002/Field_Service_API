@@ -1,12 +1,13 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.params import PageNumber, PageSize, SearchText
 from app.core.database import get_db
-from app.core.dependencies import get_current_user, require_roles
+from app.core.dependencies import RequestInfo, get_current_user, request_info, require_roles
 from app.models.user import User, UserRole
-from app.schemas.common import ApiResponse, PaginatedResponse, PaginationMeta
+from app.schemas.common import ApiResponse, PaginatedResponse, paginated
 from app.schemas.team import (
     TeamCreate,
     TeamDetail,
@@ -62,35 +63,30 @@ async def list_people(
 
 @router.get("", response_model=PaginatedResponse[TeamSummary])
 async def list_teams(
-    search: str | None = Query(None, max_length=100),
-    page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=100),
+    search: SearchText = None,
+    page: PageNumber = 1,
+    page_size: PageSize = 20,
     _: User = Depends(require_roles(UserRole.SALES_ADMINISTRATOR)),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[TeamSummary]:
     """List all teams (Sales Administrator only)."""
     items, total = await TeamService(db).list_teams(search=search, page=page, page_size=page_size)
-    return PaginatedResponse(
-        data=items,
-        meta=PaginationMeta(page=page, page_size=page_size, total=total),
-    )
+    return paginated(items, page=page, page_size=page_size, total=total)
 
 
 @router.post("", response_model=ApiResponse[TeamSummary], status_code=status.HTTP_201_CREATED)
 async def create_team(
     payload: TeamCreate,
-    request: Request,
+    info: RequestInfo = Depends(request_info),
     actor: User = Depends(require_roles(UserRole.SALES_ADMINISTRATOR)),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[TeamSummary]:
     """Create a sales team and optionally assign its supervisor (Sales Administrator only)."""
-    ip = request.client.host if request.client else None
-    req_id = getattr(request.state, "request_id", None)
     team = await TeamService(db).create_team(
         payload=payload,
         actor=actor,
-        ip_address=ip,
-        request_id=req_id,
+        ip_address=info.ip_address,
+        request_id=info.request_id,
     )
     return ApiResponse(data=team)
 
@@ -110,19 +106,17 @@ async def get_team_detail(
 async def update_team(
     team_id: UUID,
     payload: TeamUpdate,
-    request: Request,
+    info: RequestInfo = Depends(request_info),
     actor: User = Depends(require_roles(UserRole.SALES_ADMINISTRATOR)),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[TeamSummary]:
     """Update team details or reassign supervisor (Sales Administrator only)."""
-    ip = request.client.host if request.client else None
-    req_id = getattr(request.state, "request_id", None)
     team = await TeamService(db).update_team(
         team_id=team_id,
         payload=payload,
         actor=actor,
-        ip_address=ip,
-        request_id=req_id,
+        ip_address=info.ip_address,
+        request_id=info.request_id,
     )
     return ApiResponse(data=team)
 
@@ -131,20 +125,18 @@ async def update_team(
 async def assign_team_member(
     team_id: UUID,
     payload: TeamMemberAssignRequest,
-    request: Request,
+    info: RequestInfo = Depends(request_info),
     actor: User = Depends(require_roles(UserRole.SALES_ADMINISTRATOR)),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[UserSummary]:
     """Assign or reassign a user to a team (Sales Administrator only)."""
-    ip = request.client.host if request.client else None
-    req_id = getattr(request.state, "request_id", None)
     user = await TeamService(db).assign_member(
         team_id=team_id,
         user_id=payload.user_id,
         actor=actor,
         transfer_records=payload.transfer_records,
-        ip_address=ip,
-        request_id=req_id,
+        ip_address=info.ip_address,
+        request_id=info.request_id,
     )
     return ApiResponse(data=user)
 
@@ -153,7 +145,7 @@ async def assign_team_member(
 async def remove_team_member(
     team_id: UUID,
     user_id: UUID,
-    request: Request,
+    info: RequestInfo = Depends(request_info),
     actor: User = Depends(require_roles(UserRole.SALES_ADMINISTRATOR)),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[UserSummary]:
@@ -162,7 +154,7 @@ async def remove_team_member(
         team_id=team_id,
         user_id=user_id,
         actor=actor,
-        ip_address=request.client.host if request.client else None,
-        request_id=getattr(request.state, "request_id", None),
+        ip_address=info.ip_address,
+        request_id=info.request_id,
     )
     return ApiResponse(data=user)

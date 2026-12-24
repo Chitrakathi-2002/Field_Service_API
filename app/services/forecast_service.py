@@ -26,7 +26,7 @@ from app.core.clock import business_today
 from app.core.exceptions import ForbiddenException
 from app.core.scope import DataScope, resolve_scope
 from app.models.billing import Invoice
-from app.models.lead import Lead, LeadStatus
+from app.models.lead import CLOSED_LEAD_STATUSES, Lead
 from app.models.performance import ForecastSnapshot, SalesTarget
 from app.models.user import Team, User
 from app.services.calendar_service import load_calendar, period_bounds
@@ -50,9 +50,7 @@ class ForecastService:
         scope: DataScope = await resolve_scope(self.session, actor)
         audience = await audience_for(self.session, scope)
         if user_id is not None:
-            if audience.user_ids is not None and user_id not in audience.user_ids:
-                raise ForbiddenException("Access denied", code="IDOR_DENIED")
-            return Audience(frozenset({user_id})), f"user:{user_id}", None
+            return audience.only(user_id), f"user:{user_id}", None
         if team_id is not None:
             if not scope.is_admin and team_id not in scope.team_ids:
                 raise ForbiddenException(
@@ -157,7 +155,7 @@ class ForecastService:
     ) -> dict[str, Any]:
         probs: dict[str, float] = s["forecast.stage_probability"]
         q = select(Lead).where(
-            Lead.status.notin_([LeadStatus.CONVERTED, LeadStatus.LOST]),
+            Lead.status.notin_(CLOSED_LEAD_STATUSES),
             Lead.expected_close_date >= start,
             Lead.expected_close_date <= end,
             Lead.deal_value.is_not(None),

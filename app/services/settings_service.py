@@ -520,8 +520,7 @@ class SettingsService:
             await AuditService(self.session).record(
                 action="SETTINGS_UPDATED",
                 entity_type="settings",
-                actor_user_id=actor.id,
-                actor_role=actor.role.value,
+                actor=actor,
                 old_values=old_values,
                 new_values=new_values,
             )

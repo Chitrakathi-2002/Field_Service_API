@@ -1,9 +1,12 @@
 import logging
+from typing import TypeVar
 
 from fastapi import Request, status
 from fastapi.responses import JSONResponse
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 
 class AppException(Exception):
@@ -43,6 +46,13 @@ class ForbiddenException(AppException):
 class NotFoundException(AppException):
     def __init__(self, message: str = "Resource not found", code: str = "NOT_FOUND") -> None:
         super().__init__(message=message, code=code, status_code=status.HTTP_404_NOT_FOUND)
+
+
+def require_found(record: T | None, message: str, code: str) -> T:
+    """The record, or a 404 with this message and code when there is none."""
+    if record is None:
+        raise NotFoundException(message, code=code)
+    return record
 
 
 class TooManyAttemptsException(AppException):

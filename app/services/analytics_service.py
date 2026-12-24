@@ -1,6 +1,7 @@
 """Role-based analytics. Every endpoint is scoped: an executive sees their own numbers (and only
 their own rank), a supervisor their team, an administrator the whole organisation."""
 
+from collections.abc import Iterable
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
@@ -15,7 +16,7 @@ from app.core.scope import DataScope, resolve_scope
 from app.models.billing import Invoice, Payment, PaymentStatus
 from app.models.customer import Customer
 from app.models.lead import Lead, LeadStatus
-from app.models.performance import AlertStatus, PerformanceAlert
+from app.models.performance import ACTIVE_ALERT_STATUSES, PerformanceAlert
 from app.models.user import Team, User, UserRole
 from app.services.calendar_service import period_bounds
 from app.services.metrics_service import (
@@ -25,6 +26,7 @@ from app.services.metrics_service import (
     aggregate,
     audience_for,
 )
+from app.services.name_lookup import names_by_id
 
 LEADERBOARD_METRICS = {
     "revenue_invoiced",
@@ -49,6 +51,11 @@ def _check_range(start: date, end: date) -> None:
         raise AppException("Choose a range of at most one year", code="INVALID_RANGE")
 
 
+def _assert_manager(scope: DataScope) -> None:
+    if scope.is_executive:
+        raise ForbiddenException("Only supervisors and administrators", code="ROLE_FORBIDDEN")
+
+
 def _round(totals: dict[str, float]) -> dict[str, float]:
     return {k: round(v, 2) for k, v in totals.items()}
 
@@ -61,6 +68,14 @@ class AnalyticsService:
     async def _ctx(self, actor: User) -> tuple[DataScope, Audience]:
         scope = await resolve_scope(self.session, actor)
         return scope, await audience_for(self.session, scope)
+
+    async def _executives(self, user_ids: Iterable[UUID]) -> dict[UUID, User]:
+        rows = await self.session.execute(
+            select(User).where(
+                User.id.in_(list(user_ids)), User.role == UserRole.FIELD_SALES_EXECUTIVE
+            )
+        )
+        return {u.id: u for u in rows.scalars()}
 
     def _team_filter(self, scope: DataScope, team_id: UUID | None) -> UUID | None:
         if team_id is None:
@@ -82,9 +97,7 @@ class AnalyticsService:
         scope, audience = await self._ctx(actor)
         team = self._team_filter(scope, team_id)
         if user_id is not None:
-            if audience.user_ids is not None and user_id not in audience.user_ids:
-                raise ForbiddenException("Access denied", code="IDOR_DENIED")
-            audience = Audience(frozenset({user_id}))
+            audience = audience.only(user_id)
         length = (end - start).days + 1
         prev_end = start - timedelta(days=1)
         prev_start = prev_end - timedelta(days=length - 1)
@@ -124,16 +137,7 @@ class AnalyticsService:
             audience = await audience_for(self.session, scope)
         rows = await self.metrics.rows(audience=audience, start=start, end=end, team_id=team)
         per_user = self.metrics.by_user(rows)
-        users = {
-            u.id: u
-            for u in (
-                await self.session.execute(
-                    select(User).where(
-                        User.id.in_(list(per_user)), User.role == UserRole.FIELD_SALES_EXECUTIVE
-                    )
-                )
-            ).scalars()
-        }
+        users = await self._executives(per_user)
         ranked = sorted(
             ((uid, per_user[uid].get(metric, 0.0)) for uid in users),
             key=lambda x: -x[1],
@@ -156,24 +160,13 @@ class AnalyticsService:
     async def team_comparison(self, *, actor: User, start: date, end: date) -> list[dict[str, Any]]:
         _check_range(start, end)
         scope, audience = await self._ctx(actor)
-        if scope.is_executive:
-            raise ForbiddenException("Only supervisors and administrators", code="ROLE_FORBIDDEN")
+        _assert_manager(scope)
         rows = await self.metrics.rows(audience=audience, start=start, end=end)
         per_team = self.metrics.by_team(rows)
         team_ids = [t for t in per_team if t is not None]
         if scope.is_supervisor:
             team_ids = [t for t in team_ids if t in scope.team_ids]
-        names = (
-            dict(
-                (
-                    await self.session.execute(
-                        select(Team.id, Team.name).where(Team.id.in_(team_ids))
-                    )
-                ).all()
-            )
-            if team_ids
-            else {}
-        )
+        names = await names_by_id(self.session, Team.id, Team.name, team_ids)
         return sorted(
             (
                 {"team_id": str(t), "team_name": names.get(t, "Unknown"), **_round(per_team[t])}
@@ -187,21 +180,11 @@ class AnalyticsService:
     ) -> list[dict[str, Any]]:
         _check_range(start, end)
         scope, audience = await self._ctx(actor)
-        if scope.is_executive:
-            raise ForbiddenException("Only supervisors and administrators", code="ROLE_FORBIDDEN")
+        _assert_manager(scope)
         team = self._team_filter(scope, team_id)
         rows = await self.metrics.rows(audience=audience, start=start, end=end, team_id=team)
         per_user = self.metrics.by_user(rows)
-        users = {
-            u.id: u
-            for u in (
-                await self.session.execute(
-                    select(User).where(
-                        User.id.in_(list(per_user)), User.role == UserRole.FIELD_SALES_EXECUTIVE
-                    )
-                )
-            ).scalars()
-        }
+        users = await self._executives(per_user)
         late_days: dict[UUID, int] = {}
         for r in rows:
             if r["late_minutes"]:
@@ -212,9 +195,7 @@ class AnalyticsService:
                     await self.session.execute(
                         select(PerformanceAlert.subject_user_id, func.count(PerformanceAlert.id))
                         .where(
-                            PerformanceAlert.status.in_(
-                                [AlertStatus.OPEN.value, AlertStatus.ACKNOWLEDGED.value]
-                            ),
+                            PerformanceAlert.status.in_(ACTIVE_ALERT_STATUSES),
                             PerformanceAlert.subject_user_id.in_(list(users)),
                         )
                         .group_by(PerformanceAlert.subject_user_id)
@@ -301,9 +282,7 @@ class AnalyticsService:
         scope, audience = await self._ctx(actor)
         team = self._team_filter(scope, team_id)
         if user_id is not None:
-            if audience.user_ids is not None and user_id not in audience.user_ids:
-                raise ForbiddenException("Access denied", code="IDOR_DENIED")
-            audience = Audience(frozenset({user_id}))
+            audience = audience.only(user_id)
         today = business_today()
         bounds: list[tuple[date, date]] = []
         start, end = period_bounds(grain, today)
@@ -362,8 +341,7 @@ class AnalyticsService:
     async def cities(self, *, actor: User, start: date, end: date) -> list[dict[str, Any]]:
         _check_range(start, end)
         scope = await resolve_scope(self.session, actor)
-        if scope.is_executive:
-            raise ForbiddenException("Only supervisors and administrators", code="ROLE_FORBIDDEN")
+        _assert_manager(scope)
         cq = scope.apply(
             select(Customer.city, func.count(Customer.id)).where(Customer.archived_at.is_(None)),
             Customer,

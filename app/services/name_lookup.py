@@ -1,7 +1,7 @@
 """Fill display names on list responses, so clients never have to show raw IDs."""
 
-from collections.abc import Sequence
-from typing import TypeVar
+from collections.abc import Collection, Sequence
+from typing import Any, TypeVar
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -23,6 +23,16 @@ _LOOKUPS = {
 }
 
 
+async def names_by_id(
+    session: AsyncSession, id_column: Any, name_column: Any, ids: Collection[UUID]
+) -> dict[UUID, str]:
+    """id -> name for these ids, in one query (none when there are no ids)."""
+    if not ids:
+        return {}
+    rows = await session.execute(select(id_column, name_column).where(id_column.in_(ids)))
+    return dict(rows.all())
+
+
 async def attach_names(session: AsyncSession, items: Sequence[T]) -> list[T]:
     """Set ``customer_name``, ``user_name`` and the like where the summary has them.
 
@@ -38,8 +48,7 @@ async def attach_names(session: AsyncSession, items: Sequence[T]) -> list[T]:
         ids: set[UUID] = {v for i in items if (v := getattr(i, id_field)) is not None}
         if not ids:
             continue
-        rows = await session.execute(select(id_col, name_col).where(id_col.in_(ids)))
-        names = {row[0]: row[1] for row in rows}
+        names = await names_by_id(session, id_col, name_col, ids)
         for item in items:
             setattr(item, name_field, names.get(getattr(item, id_field)))
     return list(items)

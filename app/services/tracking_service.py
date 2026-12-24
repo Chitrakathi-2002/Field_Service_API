@@ -16,12 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import as_utc, business_day_bounds_utc, business_today, utcnow
 from app.core.config import settings as app_settings
-from app.core.exceptions import (
-    AppException,
-    ConflictException,
-    ForbiddenException,
-    NotFoundException,
-)
+from app.core.exceptions import AppException, ConflictException, ForbiddenException, require_found
 from app.core.geo import bounding_box, haversine_m, valid_coordinates
 from app.core.scope import DataScope, resolve_scope
 from app.models.customer import Customer
@@ -89,6 +84,17 @@ def _fix(p: LocationPing) -> Fix:
     )
 
 
+def _place(customer: Customer, default_radius: int) -> Place:
+    """The customer's geofence. Only for customers that have a location."""
+    return Place(
+        id=customer.id,
+        name=customer.company_name,
+        lat=customer.latitude,
+        lng=customer.longitude,
+        radius_m=customer.geofence_radius_m or default_radius,
+    )
+
+
 class TrackingService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -96,9 +102,9 @@ class TrackingService:
 
     # ------------------------------------------------------------------ access helpers
     async def _assert_can_view_user(self, actor: User, user_id: UUID) -> User:
-        target = await self.session.get(User, user_id)
-        if target is None:
-            raise NotFoundException("User not found", code="USER_NOT_FOUND")
+        target = require_found(
+            await self.session.get(User, user_id), "User not found", "USER_NOT_FOUND"
+        )
         if actor.id == target.id or actor.role == UserRole.SALES_ADMINISTRATOR:
             return target
         if actor.role == UserRole.SALES_SUPERVISOR:
@@ -179,8 +185,7 @@ class TrackingService:
             action="LOCATION_CONSENT_GRANTED" if granted else "LOCATION_CONSENT_WITHDRAWN",
             entity_type="user",
             entity_id=str(actor.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"policy_version": policy_version},
         )
         await self.session.commit()
@@ -218,8 +223,7 @@ class TrackingService:
             action="ATTENDANCE_CHECK_IN",
             entity_type="attendance",
             entity_id=str(row.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"late_minutes": late},
         )
         await self.session.commit()
@@ -243,8 +247,7 @@ class TrackingService:
             action="ATTENDANCE_CHECK_OUT",
             entity_type="attendance",
             entity_id=str(row.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"worked_minutes": row.worked_minutes},
         )
         await self.session.commit()
@@ -276,8 +279,7 @@ class TrackingService:
             action="ATTENDANCE_LEAVE_MARKED",
             entity_type="attendance",
             entity_id=str(row.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"user_id": str(target.id), "date": day.isoformat()},
         )
         await self.session.commit()
@@ -371,13 +373,7 @@ class TrackingService:
         query = scope.apply(query, Customer, owner_field="assigned_user_id")
         rows = (await self.session.execute(query.limit(500))).scalars().all()
         return [
-            Place(
-                id=c.id,
-                name=c.company_name,
-                lat=c.latitude,
-                lng=c.longitude,
-                radius_m=c.geofence_radius_m or default_radius,
-            )
+            _place(c, default_radius)
             for c in rows
             if c.latitude is not None and c.longitude is not None
         ]
@@ -552,15 +548,7 @@ class TrackingService:
             if cid not in known:
                 c = await self.session.get(Customer, cid)
                 if c is not None and c.latitude is not None and c.longitude is not None:
-                    places.append(
-                        Place(
-                            cid,
-                            c.company_name,
-                            c.latitude,
-                            c.longitude,
-                            c.geofence_radius_m or s["geofence.default_radius_m"],
-                        )
-                    )
+                    places.append(_place(c, s["geofence.default_radius_m"]))
         names = {p.id: p.name for p in places}
         still_open, opened, closed = detect_stays(
             fixes,
@@ -689,8 +677,7 @@ class TrackingService:
         await self.audit.record(
             action="LIVE_MAP_VIEWED",
             entity_type="tracking",
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"users_shown": len(result)},
         )
         await self.session.commit()
@@ -748,15 +735,7 @@ class TrackingService:
                 await self.session.execute(select(Customer).where(Customer.id.in_(ids)))
             ).scalars():
                 if c.latitude is not None and c.longitude is not None:
-                    places.append(
-                        Place(
-                            c.id,
-                            c.company_name,
-                            c.latitude,
-                            c.longitude,
-                            c.geofence_radius_m or s["geofence.default_radius_m"],
-                        )
-                    )
+                    places.append(_place(c, s["geofence.default_radius_m"]))
         duty_start = as_utc(attendance.check_in_at) if attendance else None
         duty_end = as_utc(attendance.check_out_at) if attendance else None
         if duty_start is not None and duty_end is None and day == business_today():
@@ -859,8 +838,7 @@ class TrackingService:
             action="LOCATION_HISTORY_VIEWED",
             entity_type="user",
             entity_id=str(target.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"date": day.isoformat()},
         )
         await self.session.commit()

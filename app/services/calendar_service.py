@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import AppException, ConflictException, NotFoundException
+from app.core.exceptions import AppException, ConflictException, require_found
 from app.models.performance import PeriodType
 from app.models.settings import Holiday
 from app.models.tracking import Attendance, AttendanceStatus
@@ -116,23 +116,21 @@ class HolidayService:
             action="HOLIDAY_CREATED",
             entity_type="holiday",
             entity_id=str(row.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"date": holiday_date.isoformat(), "name": row.name},
         )
         await self.session.commit()
         return row
 
     async def delete(self, *, holiday_id, actor: User) -> None:
-        row = await self.session.get(Holiday, holiday_id)
-        if row is None:
-            raise NotFoundException("Holiday not found", code="HOLIDAY_NOT_FOUND")
+        row = require_found(
+            await self.session.get(Holiday, holiday_id), "Holiday not found", "HOLIDAY_NOT_FOUND"
+        )
         await AuditService(self.session).record(
             action="HOLIDAY_DELETED",
             entity_type="holiday",
             entity_id=str(row.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             old_values={"date": row.holiday_date.isoformat(), "name": row.name},
         )
         await self.session.delete(row)

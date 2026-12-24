@@ -1,13 +1,6 @@
-from typing import Annotated
+from pydantic import BaseModel, EmailStr, Field
 
-from pydantic import AfterValidator, BaseModel, EmailStr, Field
-
-from app.core.security import validate_password_strength
-from app.schemas.user import UserSummary
-
-StrongPassword = Annotated[
-    str, Field(min_length=8, max_length=128), AfterValidator(validate_password_strength)
-]
+from app.schemas.user import StrongPassword, UserSummary
 
 
 class LoginRequest(BaseModel):

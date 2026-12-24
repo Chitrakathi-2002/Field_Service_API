@@ -4,6 +4,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import request_id_var
+from app.models.user import User
 from app.repositories.audit_repository import AuditRepository
 
 
@@ -17,6 +18,7 @@ class AuditService:
         action: str,
         entity_type: str,
         entity_id: str | None = None,
+        actor: User | None = None,
         actor_user_id: UUID | None = None,
         actor_role: str | None = None,
         old_values: dict[str, Any] | None = None,
@@ -24,6 +26,13 @@ class AuditService:
         ip_address: str | None = None,
         request_id: str | None = None,
     ) -> None:
+        """Add one audit entry to the caller's transaction.
+
+        Pass ``actor`` for the signed-in user. ``actor_user_id`` alone is for entries that
+        deliberately carry no role (password resets, a replayed refresh token).
+        """
+        if actor is not None:
+            actor_user_id, actor_role = actor.id, actor.role.value
         await self.repo.create_log(
             action=action,
             entity_type=entity_type,

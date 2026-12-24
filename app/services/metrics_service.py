@@ -17,10 +17,11 @@ from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import as_utc, business_day_bounds_utc, business_today, utcnow
+from app.core.exceptions import ForbiddenException
 from app.core.scope import DataScope
 from app.models.billing import Invoice, Payment
 from app.models.customer import Customer
-from app.models.lead import Lead, LeadStatus
+from app.models.lead import CLOSED_LEAD_STATUSES, Lead, LeadStatus
 from app.models.performance import DailyUserMetric
 from app.models.tracking import Attendance, DailyRoute, LocationPing
 from app.models.user import User, UserRole
@@ -106,6 +107,12 @@ class Audience:
 
     user_ids: frozenset[UUID] | None
 
+    def only(self, user_id: UUID) -> "Audience":
+        """Just this person, provided the actor may see them."""
+        if self.user_ids is not None and user_id not in self.user_ids:
+            raise ForbiddenException("Access denied", code="IDOR_DENIED")
+        return Audience(frozenset({user_id}))
+
 
 async def audience_for(session: AsyncSession, scope: DataScope) -> Audience:
     if scope.is_admin:
@@ -186,7 +193,7 @@ class MetricsService:
             .where(
                 Lead.stage_changed_at >= start,
                 Lead.stage_changed_at < end,
-                Lead.status.in_([LeadStatus.CONVERTED, LeadStatus.LOST]),
+                Lead.status.in_(CLOSED_LEAD_STATUSES),
             )
             .group_by(Lead.user_id, Lead.status)
         )
@@ -202,7 +209,7 @@ class MetricsService:
             .where(
                 Lead.created_at < end,
                 or_(
-                    Lead.status.notin_([LeadStatus.CONVERTED, LeadStatus.LOST]),
+                    Lead.status.notin_(CLOSED_LEAD_STATUSES),
                     Lead.stage_changed_at >= end,
                 ),
             )

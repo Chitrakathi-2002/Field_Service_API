@@ -19,6 +19,7 @@ from app.core.text_match import name_similarity, normalize_mobile, normalize_nam
 from app.models.customer import Customer
 from app.models.user import User
 from app.services.audit_service import AuditService
+from app.services.name_lookup import names_by_id
 
 SIMILAR_NAME_THRESHOLD = 0.5  # warns only; one swapped letter in a short name scores ~0.58
 GROUP_NAME_THRESHOLD = 0.6
@@ -40,10 +41,7 @@ class DuplicateService:
 
     async def _owner_names(self, customers: list[Customer]) -> dict[UUID, str]:
         ids = {c.assigned_user_id for c in customers if c.assigned_user_id}
-        if not ids:
-            return {}
-        rows = await self.session.execute(select(User.id, User.name).where(User.id.in_(ids)))
-        return dict(rows.all())
+        return await names_by_id(self.session, User.id, User.name, ids)
 
     async def find(
         self,
@@ -269,8 +267,7 @@ class DuplicateService:
             action="CUSTOMER_MERGED",
             entity_type="customer",
             entity_id=str(target.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             old_values={"merged_customer_id": str(source.id), "company_name": source.company_name},
             new_values={"moved": moved, "filled_fields": filled},
         )
@@ -279,8 +276,7 @@ class DuplicateService:
             action="CUSTOMER_MERGED_AWAY",
             entity_type="customer",
             entity_id=str(source.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"merged_into_id": str(target.id), "company_name": target.company_name},
         )
         await self.session.commit()

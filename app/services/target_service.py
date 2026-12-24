@@ -13,7 +13,7 @@ from app.core.exceptions import (
     AppException,
     ConflictException,
     ForbiddenException,
-    NotFoundException,
+    require_found,
 )
 from app.core.scope import DataScope, resolve_scope
 from app.models.performance import SalesTarget, TargetMetric, TargetRevision
@@ -28,6 +28,7 @@ from app.services.calendar_service import (
     validate_period_start,
 )
 from app.services.metrics_service import Audience, MetricsService, aggregate, metric_value
+from app.services.name_lookup import names_by_id
 from app.services.notices import Notices
 
 CENT = Decimal("0.01")
@@ -46,6 +47,11 @@ def pace_status(actual: float, expected: float, target: float, ended: bool) -> s
     if ratio >= 0.9:
         return "on_track"
     return "behind"
+
+
+def _assert_not_ended(period_end: date) -> None:
+    if period_end < business_today():
+        raise ConflictException("That period has ended and is locked", code="PERIOD_LOCKED")
 
 
 class TargetService:
@@ -91,11 +97,25 @@ class TargetService:
         return q.where(or_(*conds))
 
     async def _load(self, target_id: UUID, actor: User) -> SalesTarget:
-        target = await self.session.get(SalesTarget, target_id)
-        if target is None:
-            raise NotFoundException("Target not found", code="TARGET_NOT_FOUND")
+        target = require_found(
+            await self.session.get(SalesTarget, target_id), "Target not found", "TARGET_NOT_FOUND"
+        )
         await self._assert_can_manage(actor, user_id=target.user_id, team_id=target.team_id)
         return target
+
+    async def _find(
+        self, period_type: str, period_start: date, owner_key: str, metric: str
+    ) -> SalesTarget | None:
+        """The owner's target for one metric in one period, if it is already set."""
+        res = await self.session.execute(
+            select(SalesTarget).where(
+                SalesTarget.period_type == period_type,
+                SalesTarget.period_start == period_start,
+                SalesTarget.owner_key == owner_key,
+                SalesTarget.metric == metric,
+            )
+        )
+        return res.scalar_one_or_none()
 
     # ------------------------------------------------------------------ queries
     async def _period_query(
@@ -143,24 +163,8 @@ class TargetService:
     async def _names(self, targets: list[SalesTarget]) -> tuple[dict, dict]:
         uids = {t.user_id for t in targets if t.user_id}
         tids = {t.team_id for t in targets if t.team_id}
-        users = (
-            dict(
-                (
-                    await self.session.execute(select(User.id, User.name).where(User.id.in_(uids)))
-                ).all()
-            )
-            if uids
-            else {}
-        )
-        teams = (
-            dict(
-                (
-                    await self.session.execute(select(Team.id, Team.name).where(Team.id.in_(tids)))
-                ).all()
-            )
-            if tids
-            else {}
-        )
+        users = await names_by_id(self.session, User.id, User.name, uids)
+        teams = await names_by_id(self.session, Team.id, Team.name, tids)
         return users, teams
 
     async def _with_progress(self, targets: list[SalesTarget]) -> list[dict[str, Any]]:
@@ -248,8 +252,7 @@ class TargetService:
             raise AppException("A target must be greater than zero", code="INVALID_TARGET_VALUE")
         validate_period_start(period_type, period_start)
         _, period_end = period_bounds(period_type, period_start)
-        if period_end < business_today():
-            raise ConflictException("That period has ended and is locked", code="PERIOD_LOCKED")
+        _assert_not_ended(period_end)
         await self._assert_can_manage(actor, user_id=user_id, team_id=team_id)
         if user_id is not None:
             owner = await self.session.get(User, user_id)
@@ -257,19 +260,10 @@ class TargetService:
                 raise AppException(
                     "Targets are for executives and supervisors", code="INVALID_TARGET_OWNER"
                 )
-        elif await self.session.get(Team, team_id) is None:
-            raise NotFoundException("Team not found", code="TEAM_NOT_FOUND")
+        else:
+            require_found(await self.session.get(Team, team_id), "Team not found", "TEAM_NOT_FOUND")
         owner_key = f"user:{user_id}" if user_id else f"team:{team_id}"
-        exists = (
-            await self.session.execute(
-                select(SalesTarget).where(
-                    SalesTarget.period_type == period_type,
-                    SalesTarget.period_start == period_start,
-                    SalesTarget.owner_key == owner_key,
-                    SalesTarget.metric == metric,
-                )
-            )
-        ).scalar_one_or_none()
+        exists = await self._find(period_type, period_start, owner_key, metric)
         if exists is not None:
             raise ConflictException(
                 "This target already exists; edit it instead", code="TARGET_EXISTS"
@@ -292,8 +286,7 @@ class TargetService:
             action="TARGET_CREATED",
             entity_type="target",
             entity_id=str(target.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={
                 "owner": owner_key,
                 "metric": metric,
@@ -311,8 +304,7 @@ class TargetService:
     ) -> SalesTarget:
         target = await self._load(target_id, actor)
         today = business_today()
-        if target.period_end < today:
-            raise ConflictException("That period has ended and is locked", code="PERIOD_LOCKED")
+        _assert_not_ended(target.period_end)
         if target_value <= 0:
             raise AppException("A target must be greater than zero", code="INVALID_TARGET_VALUE")
         new_value = target_value.quantize(CENT)
@@ -337,8 +329,7 @@ class TargetService:
             action="TARGET_REVISED",
             entity_type="target",
             entity_id=str(target.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             old_values={"value": str(target.target_value)},
             new_values={"value": str(new_value), "reason": reason},
         )
@@ -358,8 +349,7 @@ class TargetService:
             action="TARGET_DELETED",
             entity_type="target",
             entity_id=str(target.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             old_values={
                 "owner": target.owner_key,
                 "metric": target.metric,
@@ -370,9 +360,9 @@ class TargetService:
         await self.session.commit()
 
     async def revisions(self, *, actor: User, target_id: UUID) -> list[TargetRevision]:
-        target = await self.session.get(SalesTarget, target_id)
-        if target is None:
-            raise NotFoundException("Target not found", code="TARGET_NOT_FOUND")
+        require_found(
+            await self.session.get(SalesTarget, target_id), "Target not found", "TARGET_NOT_FOUND"
+        )
         scope = await resolve_scope(self.session, actor)
         visible = (
             await self.session.execute(
@@ -399,8 +389,7 @@ class TargetService:
         team_target = await self._load(target_id, actor)
         if team_target.team_id is None:
             raise AppException("Only a team target can be split", code="NOT_A_TEAM_TARGET")
-        if team_target.period_end < business_today():
-            raise ConflictException("That period has ended and is locked", code="PERIOD_LOCKED")
+        _assert_not_ended(team_target.period_end)
         members = list(
             (
                 await self.session.execute(
@@ -470,16 +459,9 @@ class TargetService:
 
         for uid, share in shares.items():
             owner_key = f"user:{uid}"
-            existing = (
-                await self.session.execute(
-                    select(SalesTarget).where(
-                        SalesTarget.period_type == team_target.period_type,
-                        SalesTarget.period_start == team_target.period_start,
-                        SalesTarget.owner_key == owner_key,
-                        SalesTarget.metric == team_target.metric,
-                    )
-                )
-            ).scalar_one_or_none()
+            existing = await self._find(
+                team_target.period_type, team_target.period_start, owner_key, team_target.metric
+            )
             if existing is None:
                 await self.create(
                     actor=actor,
@@ -509,8 +491,7 @@ class TargetService:
             action="TARGET_SPLIT",
             entity_type="target",
             entity_id=str(team_target.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"method": method, "shares": {str(k): str(v) for k, v in shares.items()}},
         )
         await self.session.commit()

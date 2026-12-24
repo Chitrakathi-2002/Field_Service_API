@@ -9,13 +9,13 @@ from app.core.exceptions import (
     AppException,
     ConflictException,
     ForbiddenException,
-    NotFoundException,
+    require_found,
 )
 from app.core.scope import DataScope, resolve_scope
 from app.core.text_match import normalize_mobile
 from app.models.customer import Customer, CustomerSegment
 from app.models.lead import Lead, LeadStatus, SampleTrial
-from app.models.user import User, UserRole, UserStatus
+from app.models.user import User, UserRole
 from app.models.visit import FollowUp, FollowUpStatus, Visit, VisitStatus
 from app.repositories.field_ops_repository import FieldOpsRepository
 from app.repositories.user_repository import UserRepository
@@ -37,6 +37,7 @@ from app.schemas.field_ops import (
     VisitSummary,
 )
 from app.services.audit_service import AuditService
+from app.services.customer_access import customer_for_new_record
 from app.services.duplicate_service import DuplicateService
 from app.services.lead_scoring_service import LeadScoringService
 from app.services.name_lookup import attach_names
@@ -62,10 +63,10 @@ class FieldOpsService:
 
     async def _resolve_assignee(self, *, scope: DataScope, user_id: UUID) -> User:
         """A record may be assigned only to an active, non-admin user inside the actor's scope."""
-        assignee = await self.user_repo.get_by_id(user_id)
-        if assignee is None:
-            raise NotFoundException("Assigned user not found", code="USER_NOT_FOUND")
-        if not assignee.is_active or assignee.status != UserStatus.ACTIVE:
+        assignee = require_found(
+            await self.user_repo.get_by_id(user_id), "Assigned user not found", "USER_NOT_FOUND"
+        )
+        if not assignee.is_enabled:
             raise AppException("Assigned user is not active", code="USER_NOT_ACTIVE")
         if assignee.role == UserRole.SALES_ADMINISTRATOR:
             raise AppException(
@@ -119,9 +120,9 @@ class FieldOpsService:
         return (await attach_names(self.session, [LeadSummary.model_validate(lead)]))[0]
 
     async def _load_customer(self, customer_id: UUID, actor: User) -> tuple[Customer, DataScope]:
-        customer = await self.repo.get_customer(customer_id)
-        if customer is None:
-            raise NotFoundException("Customer not found", code="CUSTOMER_NOT_FOUND")
+        customer = require_found(
+            await self.repo.get_customer(customer_id), "Customer not found", "CUSTOMER_NOT_FOUND"
+        )
         scope = await self._assert_record_access(
             actor=actor, owner_id=customer.assigned_user_id, team_id=customer.team_id
         )
@@ -188,8 +189,7 @@ class FieldOpsService:
             action="CUSTOMER_CREATED",
             entity_type="customer",
             entity_id=str(customer.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values=new_values,
         )
         if payload.acknowledged_duplicate_ids:
@@ -197,8 +197,7 @@ class FieldOpsService:
                 action="CUSTOMER_DUPLICATE_OVERRIDDEN",
                 entity_type="customer",
                 entity_id=str(customer.id),
-                actor_user_id=actor.id,
-                actor_role=actor.role.value,
+                actor=actor,
                 new_values={"different_from": new_values["acknowledged_duplicates"]},
             )
         await Notices(self.session).customer_assigned(customer, actor)
@@ -272,8 +271,7 @@ class FieldOpsService:
                 action="CUSTOMER_UPDATED",
                 entity_type="customer",
                 entity_id=str(customer.id),
-                actor_user_id=actor.id,
-                actor_role=actor.role.value,
+                actor=actor,
                 old_values=old_values,
                 new_values=new_values,
             )
@@ -290,8 +288,7 @@ class FieldOpsService:
                 action="CUSTOMER_ARCHIVED",
                 entity_type="customer",
                 entity_id=str(customer.id),
-                actor_user_id=actor.id,
-                actor_role=actor.role.value,
+                actor=actor,
             )
             await self.session.commit()
         return await self._customer_summary(customer)
@@ -308,8 +305,7 @@ class FieldOpsService:
                 action="CUSTOMER_RESTORED",
                 entity_type="customer",
                 entity_id=str(customer.id),
-                actor_user_id=actor.id,
-                actor_role=actor.role.value,
+                actor=actor,
             )
             await self.session.commit()
         return await self._customer_summary(customer)
@@ -331,8 +327,7 @@ class FieldOpsService:
             action="CUSTOMER_DELETED",
             entity_type="customer",
             entity_id=str(customer.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             old_values={"company_name": customer.company_name},
         )
         await self.session.delete(customer)
@@ -363,15 +358,8 @@ class FieldOpsService:
         return await attach_names(self.session, summaries), total
 
     async def create_visit(self, *, payload: VisitCreate, actor: User) -> VisitSummary:
-        customer = await self.repo.get_customer(payload.customer_id)
-        if customer is None:
-            raise NotFoundException("Customer not found", code="CUSTOMER_NOT_FOUND")
-        if customer.archived_at is not None:
-            raise ConflictException(
-                "This customer is archived. Restore it first.", code="CUSTOMER_ARCHIVED"
-            )
-        await self._assert_record_access(
-            actor=actor, owner_id=customer.assigned_user_id, team_id=customer.team_id
+        customer, _ = await customer_for_new_record(
+            self.session, customer_id=payload.customer_id, actor=actor
         )
         from app.services.settings_service import load_settings
         from app.services.tracking_service import TrackingService, verify_visit
@@ -421,8 +409,7 @@ class FieldOpsService:
             action="VISIT_CREATED",
             entity_type="visit",
             entity_id=str(visit.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={
                 "customer_id": str(customer.id),
                 "verification_status": verification,
@@ -435,9 +422,9 @@ class FieldOpsService:
     async def update_visit_status(
         self, *, visit_id: UUID, payload: VisitStatusUpdate, actor: User
     ) -> VisitSummary:
-        visit = await self.repo.get_visit(visit_id)
-        if visit is None:
-            raise NotFoundException("Visit not found", code="VISIT_NOT_FOUND")
+        visit = require_found(
+            await self.repo.get_visit(visit_id), "Visit not found", "VISIT_NOT_FOUND"
+        )
         await self._assert_record_access(actor=actor, owner_id=visit.user_id, team_id=visit.team_id)
         old_status = visit.status.value
         visit.status = payload.status
@@ -449,8 +436,7 @@ class FieldOpsService:
             action="VISIT_STATUS_UPDATED",
             entity_type="visit",
             entity_id=str(visit.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             old_values={"status": old_status},
             new_values={"status": payload.status.value},
         )
@@ -482,24 +468,17 @@ class FieldOpsService:
         lead: Lead | None = None
         customer: Customer | None = None
         if payload.lead_id is not None:
-            lead = await self.repo.get_lead(payload.lead_id)
-            if lead is None:
-                raise NotFoundException("Lead not found", code="LEAD_NOT_FOUND")
+            lead = require_found(
+                await self.repo.get_lead(payload.lead_id), "Lead not found", "LEAD_NOT_FOUND"
+            )
             scope = await self._assert_record_access(
                 actor=actor, owner_id=lead.user_id, team_id=lead.team_id
             )
             team_id = lead.team_id
         else:
             assert payload.customer_id is not None
-            customer = await self.repo.get_customer(payload.customer_id)
-            if customer is None:
-                raise NotFoundException("Customer not found", code="CUSTOMER_NOT_FOUND")
-            if customer.archived_at is not None:
-                raise ConflictException(
-                    "This customer is archived. Restore it first.", code="CUSTOMER_ARCHIVED"
-                )
-            scope = await self._assert_record_access(
-                actor=actor, owner_id=customer.assigned_user_id, team_id=customer.team_id
+            customer, scope = await customer_for_new_record(
+                self.session, customer_id=payload.customer_id, actor=actor
             )
             team_id = customer.team_id
         assignee_id = actor.id
@@ -528,8 +507,7 @@ class FieldOpsService:
             action="FOLLOW_UP_CREATED",
             entity_type="follow_up",
             entity_id=str(follow_up.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={
                 "customer_id": str(follow_up.customer_id) if follow_up.customer_id else None,
                 "lead_id": str(follow_up.lead_id) if follow_up.lead_id else None,
@@ -545,9 +523,11 @@ class FieldOpsService:
     async def complete_follow_up(
         self, *, follow_up_id: UUID, payload: FollowUpComplete, actor: User
     ) -> FollowUpSummary:
-        follow_up = await self.session.get(FollowUp, follow_up_id)
-        if follow_up is None:
-            raise NotFoundException("Follow-up not found", code="FOLLOW_UP_NOT_FOUND")
+        follow_up = require_found(
+            await self.session.get(FollowUp, follow_up_id),
+            "Follow-up not found",
+            "FOLLOW_UP_NOT_FOUND",
+        )
         await self._assert_record_access(
             actor=actor,
             owner_id=follow_up.user_id,
@@ -563,8 +543,7 @@ class FieldOpsService:
             action="FOLLOW_UP_COMPLETED",
             entity_type="follow_up",
             entity_id=str(follow_up.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={"outcome": payload.outcome},
         )
         if follow_up.lead_id is not None:
@@ -628,8 +607,7 @@ class FieldOpsService:
             action="LEAD_CREATED",
             entity_type="lead",
             entity_id=str(lead.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={
                 "company_name": lead.company_name,
                 "status": lead.status.value,
@@ -642,9 +620,7 @@ class FieldOpsService:
         return await self._lead_summary(lead)
 
     async def update_lead(self, *, lead_id: UUID, payload: LeadUpdate, actor: User) -> LeadSummary:
-        lead = await self.repo.get_lead(lead_id)
-        if lead is None:
-            raise NotFoundException("Lead not found", code="LEAD_NOT_FOUND")
+        lead = require_found(await self.repo.get_lead(lead_id), "Lead not found", "LEAD_NOT_FOUND")
         scope = await self._assert_record_access(
             actor=actor, owner_id=lead.user_id, team_id=lead.team_id
         )
@@ -679,8 +655,7 @@ class FieldOpsService:
                 action="LEAD_UPDATED",
                 entity_type="lead",
                 entity_id=str(lead.id),
-                actor_user_id=actor.id,
-                actor_role=actor.role.value,
+                actor=actor,
                 old_values=old_values,
                 new_values=new_values,
             )
@@ -691,9 +666,7 @@ class FieldOpsService:
     async def update_lead_status(
         self, *, lead_id: UUID, status: LeadStatus, actor: User
     ) -> LeadSummary:
-        lead = await self.repo.get_lead(lead_id)
-        if lead is None:
-            raise NotFoundException("Lead not found", code="LEAD_NOT_FOUND")
+        lead = require_found(await self.repo.get_lead(lead_id), "Lead not found", "LEAD_NOT_FOUND")
         await self._assert_record_access(actor=actor, owner_id=lead.user_id, team_id=lead.team_id)
         old_status = lead.status.value
         if status != lead.status:
@@ -705,8 +678,7 @@ class FieldOpsService:
             action="LEAD_STATUS_UPDATED",
             entity_type="lead",
             entity_id=str(lead.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             old_values={"status": old_status},
             new_values={"status": status.value},
         )
@@ -731,21 +703,26 @@ class FieldOpsService:
                 "Provide exactly one of lead_id or customer_id", code="INVALID_TARGET"
             )
 
-        if await self.repo.get_product_by_sku(payload.product_sku) is None:
-            raise NotFoundException("Product SKU not found", code="PRODUCT_NOT_FOUND")
+        require_found(
+            await self.repo.get_product_by_sku(payload.product_sku),
+            "Product SKU not found",
+            "PRODUCT_NOT_FOUND",
+        )
 
         if payload.lead_id is not None:
-            lead = await self.repo.get_lead(payload.lead_id)
-            if lead is None:
-                raise NotFoundException("Lead not found", code="LEAD_NOT_FOUND")
+            lead = require_found(
+                await self.repo.get_lead(payload.lead_id), "Lead not found", "LEAD_NOT_FOUND"
+            )
             await self._assert_record_access(
                 actor=actor, owner_id=lead.user_id, team_id=lead.team_id
             )
 
         if payload.customer_id is not None:
-            cust = await self.repo.get_customer(payload.customer_id)
-            if cust is None:
-                raise NotFoundException("Customer not found", code="CUSTOMER_NOT_FOUND")
+            cust = require_found(
+                await self.repo.get_customer(payload.customer_id),
+                "Customer not found",
+                "CUSTOMER_NOT_FOUND",
+            )
             await self._assert_record_access(
                 actor=actor, owner_id=cust.assigned_user_id, team_id=cust.team_id
             )
@@ -768,8 +745,7 @@ class FieldOpsService:
             action="SAMPLE_TRIAL_CREATED",
             entity_type="sample_trial",
             entity_id=str(trial.id),
-            actor_user_id=actor.id,
-            actor_role=actor.role.value,
+            actor=actor,
             new_values={
                 "lead_id": str(payload.lead_id) if payload.lead_id else None,
                 "customer_id": str(payload.customer_id) if payload.customer_id else None,
