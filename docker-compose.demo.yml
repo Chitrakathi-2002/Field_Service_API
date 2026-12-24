@@ -1,0 +1,161 @@
+# Demo on a public link: the web app and the API behind one address, for testing with people
+# elsewhere. Start and stop it with infrastructure/scripts/demo_up.ps1 and demo_down.ps1.
+#
+# It is a separate project with its own database, volume, networks and secrets (.env.demo, never
+# committed), so it runs next to the development stack and never touches its data.
+# Only the gateway is reachable from the link. For demos only: use invented data.
+
+name: field-service-demo
+
+x-logging: &default-logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: infrastructure/docker/Dockerfile
+    target: runtime
+  image: field-service-api:demo
+  read_only: true
+  tmpfs: ["/tmp:size=64m"]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  networks: [data]
+  logging: *default-logging
+
+x-app-env: &app-env
+  APP_ENV: production            # no API docs, no diagnostic endpoints
+  DATABASE_URL: postgresql+asyncpg://postgres:${DEMO_DB_PASSWORD:?Run demo_up.ps1}@db:5432/field_service_demo
+  JWT_SECRET_KEY: ${DEMO_JWT_SECRET:?Run demo_up.ps1}
+  CORS_ORIGINS: ""               # the app and the API share one address
+  PUSH_PROVIDER: log
+  LOG_FORMAT: json
+
+services:
+  db:
+    image: postgres:16.16-alpine3.24
+    environment:
+      POSTGRES_PASSWORD: ${DEMO_DB_PASSWORD:?Run demo_up.ps1}
+      POSTGRES_DB: field_service_demo
+    volumes:
+      - demo_postgres_data:/var/lib/postgresql/data
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d field_service_demo -q"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: on-failure
+    deploy:
+      resources:
+        limits: { memory: 512m }
+    logging: *default-logging
+
+  migrate:
+    <<: *app
+    command: ["sh", "-c", "python -m scripts.wait_for_db --timeout 90 && alembic upgrade head"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: migrate
+    depends_on:
+      db: { condition: service_healthy }
+    restart: "no"
+
+  # Test accounts and sample data. Replaces the passwords written in the seed scripts with the
+  # ones from .env.demo. Run by demo_up.ps1 before the link is opened; safe to repeat.
+  seed:
+    <<: *app
+    profiles: [seed]
+    command:
+      - sh
+      - -c
+      - python -m scripts.seed_dev && python -m scripts.seed_premium_demo && python /demo/set_passwords.py
+    environment:
+      <<: *app-env
+      APP_ENV: development       # the seed scripts refuse to run in production
+      SERVICE_NAME: seed
+      DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:?Run demo_up.ps1}
+      DEMO_SUPERVISOR_PASSWORD: ${DEMO_SUPERVISOR_PASSWORD:?Run demo_up.ps1}
+      DEMO_EXEC_PASSWORD: ${DEMO_EXEC_PASSWORD:?Run demo_up.ps1}
+      DEMO_EXEC2_PASSWORD: ${DEMO_EXEC2_PASSWORD:?Run demo_up.ps1}
+    volumes:
+      - ./infrastructure/demo/set_passwords.py:/demo/set_passwords.py:ro
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    restart: "no"
+
+  api:
+    <<: *app
+    environment:
+      <<: *app-env
+      SERVICE_NAME: api
+      # Only the gateway can reach this container, and it always overwrites X-Forwarded-For.
+      FORWARDED_ALLOW_IPS: "*"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=4)"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    restart: on-failure
+    deploy:
+      resources:
+        limits: { memory: 512m }
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "app.worker"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: worker
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    restart: on-failure
+    deploy:
+      resources:
+        limits: { memory: 512m }
+
+  gateway:
+    image: nginx:1.30.9-alpine
+    volumes:
+      - ./infrastructure/demo/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../Field_Service_App/build/web_demo:/usr/share/nginx/html:ro
+    ports:
+      - "127.0.0.1:${DEMO_PORT:-8088}:8080"   # to check it on this PC; localhost only
+    networks: [data, link]
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+    restart: on-failure
+    logging: *default-logging
+
+  # The public link. A new address each time it starts, so it never restarts by itself.
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.2
+    profiles: [link]
+    command: ["tunnel", "--no-autoupdate", "--url", "http://gateway:8080"]
+    networks: [link]
+    depends_on:
+      gateway: { condition: service_healthy }
+    restart: "no"
+    logging: *default-logging
+
+networks:
+  data:
+    internal: true
+  link:
+
+volumes:
+  demo_postgres_data:
