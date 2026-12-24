@@ -11,6 +11,7 @@ from app.api.v1.endpoints import (
     notifications,
     performance,
     premium_crm,
+    reports,
     system,
     teams,
     tracking,
@@ -35,4 +36,5 @@ api_router.include_router(complaints.router)
 api_router.include_router(tracking.router)
 api_router.include_router(performance.router)
 api_router.include_router(notifications.router)
+api_router.include_router(reports.router)
 api_router.include_router(system.router)

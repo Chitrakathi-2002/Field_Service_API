@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     rate_limit_enabled: bool = True
     rate_limit_login_per_minute: int = Field(default=10, ge=1)
     rate_limit_public_per_minute: int = Field(default=5, ge=1)
+    rate_limit_downloads_per_minute: int = Field(default=10, ge=1)  # per user
 
     # Business rules
     business_timezone: str = "Asia/Kolkata"

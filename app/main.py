@@ -79,7 +79,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Request-ID"],
+        expose_headers=["X-Request-ID", "Content-Disposition"],
     )
     # Outermost: sees every request, including CORS preflights and errors.
     app.add_middleware(RequestContextMiddleware, slow_request_ms=settings.slow_request_ms)

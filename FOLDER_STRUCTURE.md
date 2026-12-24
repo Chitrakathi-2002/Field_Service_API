@@ -86,6 +86,7 @@ Field_Service_API/
 │   │   ├── name_lookup.py                   # [Phase 1] id -> name lookups for responses
 │   │   └── <feature>_service.py             # [Planned] Domain workflows & transaction commits
 │   │
+│   ├── reports/                             # Downloads: registry, queries, Excel & PDF writers, invoice PDF
 │   ├── jobs/                                # Background jobs (PostgreSQL queue): queue, registry, handlers, scheduler
 │   ├── worker.py                            # Worker process: runs jobs + schedules (python -m app.worker)
 │   │
@@ -177,6 +178,8 @@ When adding a new domain (e.g., `customers`):
 | Approved and not deactivated | `user.is_enabled`, or `where(User.is_enabled)` | `app/models/user.py` |
 | Closed leads and active alerts | `CLOSED_LEAD_STATUSES`, `ACTIVE_ALERT_STATUSES` | `app/models/lead.py`, `app/models/performance.py` |
 | The current time | `utcnow()`, `business_now()`, `business_today()` | `app/core/clock.py` |
+| A new downloadable report | A query in `queries.py` and an entry in `REPORTS`; roles, screen, formats, limits and audit follow | `app/reports/registry.py` |
+| A rupee amount with paise, or in words | `inr(...)`, `rupees_in_words(...)` | `app/reports/words.py` |
 | The password rule | `StrongPassword` | `app/schemas/user.py` |
 
 Keep these differences. They are deliberate, not missed duplicates:
