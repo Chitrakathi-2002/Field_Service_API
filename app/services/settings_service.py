@@ -23,14 +23,15 @@ from app.services.audit_service import AuditService
 class SettingDef:
     key: str
     default: Any
-    kind: str  # int | float | bool | str | time | weekdays | dict
+    kind: str  # int | float | bool | str | text | time | weekdays | dict
     group: str
     label: str
-    min: float | None = None
+    min: float | None = None  # for text: characters
     max: float | None = None
 
 
 _TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+_GSTIN_RE = re.compile(r"^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$")
 
 LEAD_SCORE_WEIGHTS = {
     "deal_value": 25,
@@ -76,6 +77,14 @@ ALERT_RULES = (
 )
 
 _DEFS: tuple[SettingDef, ...] = (
+    # Company details on invoices and reports (app/reports/table.py: Company)
+    SettingDef("company.name", "Your Company Name", "text", "company", "Company name", 2, 120),
+    SettingDef("company.address", "", "text", "company", "Address", 0, 300),
+    SettingDef("company.phone", "", "text", "company", "Phone", 0, 60),
+    SettingDef("company.email", "", "text", "company", "Email", 0, 120),
+    SettingDef("company.gstin", "", "text", "company", "GSTIN", 0, 15),
+    SettingDef("company.bank_details", "", "text", "company", "Bank details on invoices", 0, 300),
+    SettingDef("company.invoice_note", "", "text", "company", "Note on invoices", 0, 500),
     # Geofencing and tracking
     SettingDef(
         "geofence.default_radius_m", 150, "int", "geofence", "Default arrival radius (m)", 50, 1000
@@ -411,6 +420,19 @@ def _validate(defn: SettingDef, value: Any) -> Any:
         if not isinstance(value, str) or not 1 <= len(value.strip()) <= 20:
             raise fail("must be 1-20 characters")
         return value.strip()
+    if defn.kind == "text":
+        if not isinstance(value, str):
+            raise fail("must be text")
+        text = value.strip()
+        if len(text) < defn.min:
+            raise fail(f"must be at least {defn.min} characters")
+        if len(text) > defn.max:
+            raise fail(f"must be at most {defn.max} characters")
+        if defn.key == "company.gstin":
+            text = text.upper()
+            if text and not _GSTIN_RE.match(text):
+                raise fail("must be a 15-character GST number like 27ABCDE1234F1Z5")
+        return text
     if defn.kind == "weekdays":
         if (
             not isinstance(value, list)
