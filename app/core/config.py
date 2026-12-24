@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     # Business rules
     business_timezone: str = "Asia/Kolkata"
     public_app_url: str = "http://localhost:8080"
+    # Colours of the PDF and Excel files (v1, v2...); empty means the standard theme
+    app_theme: str = ""
 
     # Email / SMTP (optional in development)
     smtp_host: str | None = None

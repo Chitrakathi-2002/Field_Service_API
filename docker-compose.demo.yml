@@ -30,6 +30,7 @@ x-app-env: &app-env
   JWT_SECRET_KEY: ${DEMO_JWT_SECRET:?Run demo_up.ps1}
   CORS_ORIGINS: ""               # the app and the API share one address
   PUSH_PROVIDER: log
+  APP_THEME: ${APP_THEME:-}      # set by demo_up.ps1 -Theme
   LOG_FORMAT: json
 
 services:

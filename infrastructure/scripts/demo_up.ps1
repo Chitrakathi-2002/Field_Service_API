@@ -3,8 +3,11 @@
 #   ... -SkipBuild   reuse the last web build (when only the link has to be opened again)
 # The link changes every time. Stop with demo_down.ps1.
 #   ... -NoLink      start it on this PC only, without the public link
-param([switch]$SkipBuild, [switch]$NoLink)
+#   ... -Theme v2    show another colour theme (not together with -SkipBuild)
+param([switch]$SkipBuild, [switch]$NoLink, [string]$Theme = "")
 $ErrorActionPreference = "Stop"
+if ($SkipBuild -and $Theme) { throw "The theme is part of the web build: leave out -SkipBuild." }
+$env:APP_THEME = $Theme          # for the PDF and Excel files
 Set-Location (Join-Path $PSScriptRoot "..\..")
 $envFile = ".env.demo"
 $compose = @("compose", "--env-file", $envFile, "-f", "docker-compose.demo.yml")
@@ -39,7 +42,7 @@ if (-not $SkipBuild -or -not (Test-Path "$web\index.html")) {
   try {
     # The API address is relative, so the same build works on every link.
     flutter build web --release --no-web-resources-cdn --output build/web_demo `
-      --dart-define=API_BASE_URL=/api/v1 --dart-define=APP_ENV=demo
+      --dart-define=API_BASE_URL=/api/v1 --dart-define=APP_ENV=demo "--dart-define=APP_THEME=$Theme"
     if ($LASTEXITCODE -ne 0) { throw "The web app did not build." }
   } finally { Pop-Location }
 }
