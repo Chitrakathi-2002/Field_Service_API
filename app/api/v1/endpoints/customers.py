@@ -35,6 +35,7 @@ async def list_customers(
     segment: CustomerSegment | None = None,
     status_filter: str | None = Query(None, alias="status"),
     include_archived: bool = False,
+    archived: bool = Query(False, description="Only archived customers"),
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[CustomerSummary]:
@@ -46,6 +47,7 @@ async def list_customers(
         segment=segment,
         status=status_filter,
         include_archived=include_archived,
+        archived=archived,
     )
     return PaginatedResponse(
         data=items,

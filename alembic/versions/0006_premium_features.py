@@ -40,7 +40,7 @@ NEW_TABLES = [
 # The audit trail is append-only on PostgreSQL. Retention clean-up (and a deliberate repair)
 # sets ``app.audit_maintenance = on`` for its own transaction. Deleting a user may still null
 # the actor reference (FK ON DELETE SET NULL), but nothing else about an entry can change.
-_AUDIT_GUARD = """
+_AUDIT_GUARD_FN = """
 CREATE OR REPLACE FUNCTION audit_logs_append_only() RETURNS trigger AS $$
 BEGIN
     IF current_setting('app.audit_maintenance', true) = 'on' THEN
@@ -54,7 +54,9 @@ BEGIN
         USING ERRCODE = 'insufficient_privilege';
 END;
 $$ LANGUAGE plpgsql;
+"""
 
+_AUDIT_GUARD_TRIGGER = """
 CREATE TRIGGER audit_logs_append_only
 BEFORE UPDATE OR DELETE ON audit_logs
 FOR EACH ROW EXECUTE FUNCTION audit_logs_append_only();
@@ -501,7 +503,8 @@ def upgrade() -> None:
     )
     op.create_index("ix_audit_logs_actor_created", "audit_logs", ["actor_user_id", "created_at"])
     if bind.dialect.name == "postgresql":
-        op.execute(_AUDIT_GUARD)
+        op.execute(_AUDIT_GUARD_FN)
+        op.execute(_AUDIT_GUARD_TRIGGER)
 
 
 def downgrade() -> None:

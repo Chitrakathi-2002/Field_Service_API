@@ -23,13 +23,14 @@ router = APIRouter(prefix="/complaints", tags=["Complaints"])
 @router.get("", response_model=PaginatedResponse[ComplaintSummary])
 async def list_complaints(
     status_filter: ComplaintStatus | None = Query(None, alias="status"),
+    search: str | None = Query(None, max_length=100),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=100),
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[ComplaintSummary]:
     items, total = await BillingComplaintsService(db).list_complaints(
-        actor=actor, status=status_filter, page=page, page_size=page_size
+        actor=actor, status=status_filter, search=search, page=page, page_size=page_size
     )
     return PaginatedResponse(
         data=items, meta=PaginationMeta(page=page, page_size=page_size, total=total)

@@ -22,6 +22,8 @@ from app.services.audit_service import AuditService
 
 SIMILAR_NAME_THRESHOLD = 0.5  # warns only; one swapped letter in a short name scores ~0.58
 GROUP_NAME_THRESHOLD = 0.6
+# Review list size. More groups appear as the listed ones are merged.
+MAX_GROUPS = 500
 NEARBY_METRES = 50.0
 MAX_CITY_CANDIDATES = 1000
 
@@ -153,8 +155,9 @@ class DuplicateService:
             )
         raise ConflictException(message, code="CUSTOMER_DUPLICATE", details={"duplicate": m})
 
-    async def groups(self, *, limit: int = 50) -> list[dict[str, Any]]:
-        """Existing duplicates for administrator review. Nothing is merged automatically."""
+    async def groups(self, *, limit: int = MAX_GROUPS) -> list[dict[str, Any]]:
+        """Existing duplicates for administrator review, always in the same order so they can be
+        shown page by page. Nothing is merged automatically."""
         groups: list[dict[str, Any]] = []
         seen_pairs: set[frozenset[UUID]] = set()
 
@@ -165,6 +168,7 @@ class DuplicateService:
                     .where(Customer.normalized_mobile.is_not(None))
                     .group_by(Customer.normalized_mobile)
                     .having(func.count(Customer.id) > 1)
+                    .order_by(Customer.normalized_mobile)
                     .limit(limit)
                 )
             )
@@ -177,7 +181,7 @@ class DuplicateService:
                     await self.session.execute(
                         _active(select(Customer))
                         .where(Customer.normalized_mobile == mobile)
-                        .order_by(Customer.created_at)
+                        .order_by(Customer.created_at, Customer.id)
                     )
                 )
                 .scalars()
@@ -191,7 +195,7 @@ class DuplicateService:
             (
                 await self.session.execute(
                     _active(select(Customer))
-                    .order_by(Customer.city, Customer.created_at)
+                    .order_by(Customer.city, Customer.created_at, Customer.id)
                     .limit(5000)
                 )
             )

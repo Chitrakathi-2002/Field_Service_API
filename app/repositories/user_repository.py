@@ -5,7 +5,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.user import User, UserRole, UserStatus
-from app.repositories.base import paginate_query
+from app.repositories.base import contains, paginate_query
 
 
 class UserRepository:
@@ -35,7 +35,7 @@ class UserRepository:
         search: str | None = None,
         status: UserStatus | None = None,
     ) -> tuple[list[User], int]:
-        query = select(User).order_by(User.created_at.desc())
+        query = select(User).order_by(User.created_at.desc(), User.id)
         if status is not None:
             query = query.where(User.status == status)
         if role is not None:
@@ -44,11 +44,8 @@ class UserRepository:
             query = query.where(User.team_id == team_id)
         if is_active is not None:
             query = query.where(User.is_active == is_active)
-        if search:
-            term = f"%{search.strip()}%"
-            query = query.where(
-                or_(User.name.ilike(term), User.email.ilike(term), User.mobile.ilike(term))
-            )
+        if search and search.strip():
+            query = query.where(contains(search, User.name, User.email, User.mobile))
         return await paginate_query(self.session, query, page=page, page_size=page_size)
 
     async def count_by_role(self, role: UserRole | None = None, *, active_only: bool = True) -> int:
@@ -71,6 +68,18 @@ class UserRepository:
     async def update_password_hash(self, user: User, password_hash: str) -> None:
         user.password_hash = password_hash
         await self.session.flush()
+
+    async def list_active_staff(self, team_ids: frozenset[UUID] | None, me: UUID) -> list[User]:
+        """Supervisors and executives who can work: in these teams plus ``me``, or (None) all."""
+        query = select(User).where(
+            User.role != UserRole.SALES_ADMINISTRATOR,
+            User.is_active.is_(True),
+            User.status == UserStatus.ACTIVE,
+        )
+        if team_ids is not None:
+            query = query.where(or_(User.team_id.in_(team_ids), User.id == me))
+        res = await self.session.execute(query.order_by(User.name, User.id))
+        return list(res.scalars().all())
 
     async def count_active_admins(self, *, exclude_user_id: UUID | None = None) -> int:
         query = select(func.count(User.id)).where(

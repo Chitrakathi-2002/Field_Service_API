@@ -80,6 +80,7 @@ class CustomerSummary(BaseModel):
     territory_id: UUID | None = None
     team_id: UUID | None = None
     assigned_user_id: UUID | None = None
+    assigned_user_name: str | None = None
     risk_category: RiskLevel
     status: str
     estimated_monthly_consumption: Decimal | None = None
@@ -120,7 +121,9 @@ class VisitSummary(BaseModel):
 
     id: UUID
     customer_id: UUID
+    customer_name: str | None = None
     user_id: UUID
+    user_name: str | None = None
     team_id: UUID | None = None
     visit_date: date
     visit_time: time
@@ -199,6 +202,7 @@ class LeadCreate(BaseModel):
     status: LeadStatus = LeadStatus.NEW
     source: str | None = Field(default=None, max_length=50)
     expected_close_date: date | None = None
+    assigned_user_id: UUID | None = None  # supervisors and administrators; default: the creator
 
 
 class LeadUpdate(BaseModel):
@@ -209,6 +213,7 @@ class LeadUpdate(BaseModel):
     notes: str | None = None
     source: str | None = Field(default=None, max_length=50)
     expected_close_date: date | None = None
+    assigned_user_id: UUID | None = None
 
 
 class LeadStatusUpdate(BaseModel):
@@ -226,6 +231,7 @@ class LeadSummary(BaseModel):
     territory_id: UUID | None = None
     team_id: UUID | None = None
     user_id: UUID
+    user_name: str | None = None
     estimated_monthly_consumption: Decimal | None = None
     consumption_unit: str | None = None
     deal_value: Decimal | None = None

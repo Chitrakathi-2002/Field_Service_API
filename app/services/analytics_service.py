@@ -331,7 +331,7 @@ class AnalyticsService:
         """Outstanding (due minus collected) by days past the due date."""
         scope = await resolve_scope(self.session, actor)
         q = select(Payment).where(Payment.status != PaymentStatus.COLLECTED)
-        q = scope.apply(q, Payment, owner_field="user_id")
+        q = scope.apply_to_customer_records(q, Payment)
         today = business_today()
         buckets = {"current": 0.0, "1_30": 0.0, "31_60": 0.0, "61_90": 0.0, "over_90": 0.0}
         count = 0

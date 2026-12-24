@@ -16,7 +16,7 @@ from app.core.text_match import normalize_mobile
 from app.models.customer import Customer, CustomerSegment
 from app.models.lead import Lead, LeadStatus, SampleTrial
 from app.models.user import User, UserRole, UserStatus
-from app.models.visit import FollowUp, FollowUpStatus, Visit
+from app.models.visit import FollowUp, FollowUpStatus, Visit, VisitStatus
 from app.repositories.field_ops_repository import FieldOpsRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.field_ops import (
@@ -39,6 +39,8 @@ from app.schemas.field_ops import (
 from app.services.audit_service import AuditService
 from app.services.duplicate_service import DuplicateService
 from app.services.lead_scoring_service import LeadScoringService
+from app.services.name_lookup import attach_names
+from app.services.notices import Notices
 
 
 class FieldOpsService:
@@ -94,9 +96,11 @@ class FieldOpsService:
         segment: CustomerSegment | None = None,
         status: str | None = None,
         include_archived: bool = False,
+        archived: bool = False,
     ) -> tuple[list[CustomerSummary], int]:
         items, total = await self.repo.list_customers(
             include_archived=include_archived,
+            archived=archived,
             scope=await self._scope(actor),
             page=page,
             page_size=page_size,
@@ -104,7 +108,15 @@ class FieldOpsService:
             segment=segment,
             status=status,
         )
-        return [CustomerSummary.model_validate(c) for c in items], total
+        summaries = [CustomerSummary.model_validate(c) for c in items]
+        return await attach_names(self.session, summaries), total
+
+    async def _customer_summary(self, customer: Customer) -> CustomerSummary:
+        summary = CustomerSummary.model_validate(customer)
+        return (await attach_names(self.session, [summary]))[0]
+
+    async def _lead_summary(self, lead: Lead) -> LeadSummary:
+        return (await attach_names(self.session, [LeadSummary.model_validate(lead)]))[0]
 
     async def _load_customer(self, customer_id: UUID, actor: User) -> tuple[Customer, DataScope]:
         customer = await self.repo.get_customer(customer_id)
@@ -117,7 +129,7 @@ class FieldOpsService:
 
     async def get_customer(self, *, customer_id: UUID, actor: User) -> CustomerSummary:
         customer, _ = await self._load_customer(customer_id, actor)
-        return CustomerSummary.model_validate(customer)
+        return await self._customer_summary(customer)
 
     async def create_customer(self, *, payload: CustomerCreate, actor: User) -> CustomerSummary:
         scope = await self._scope(actor)
@@ -189,8 +201,9 @@ class FieldOpsService:
                 actor_role=actor.role.value,
                 new_values={"different_from": new_values["acknowledged_duplicates"]},
             )
+        await Notices(self.session).customer_assigned(customer, actor)
         await self.session.commit()
-        return CustomerSummary.model_validate(customer)
+        return await self._customer_summary(customer)
 
     async def update_customer(
         self, *, customer_id: UUID, payload: CustomerUpdate, actor: User
@@ -264,8 +277,10 @@ class FieldOpsService:
                 old_values=old_values,
                 new_values=new_values,
             )
+        if "assigned_user_id" in new_values:
+            await Notices(self.session).customer_assigned(customer, actor)
         await self.session.commit()
-        return CustomerSummary.model_validate(customer)
+        return await self._customer_summary(customer)
 
     async def archive_customer(self, *, customer_id: UUID, actor: User) -> CustomerSummary:
         customer, _ = await self._load_customer(customer_id, actor)
@@ -279,7 +294,7 @@ class FieldOpsService:
                 actor_role=actor.role.value,
             )
             await self.session.commit()
-        return CustomerSummary.model_validate(customer)
+        return await self._customer_summary(customer)
 
     async def restore_customer(self, *, customer_id: UUID, actor: User) -> CustomerSummary:
         customer, scope = await self._load_customer(customer_id, actor)
@@ -297,7 +312,7 @@ class FieldOpsService:
                 actor_role=actor.role.value,
             )
             await self.session.commit()
-        return CustomerSummary.model_validate(customer)
+        return await self._customer_summary(customer)
 
     async def delete_customer(self, *, customer_id: UUID, actor: User) -> bool:
         """Non-admins archive (reversible). Administrators may permanently delete only customers
@@ -330,6 +345,8 @@ class FieldOpsService:
         actor: User,
         visit_date: date | None = None,
         customer_id: UUID | None = None,
+        status: VisitStatus | None = None,
+        search: str | None = None,
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[VisitSummary], int]:
@@ -337,10 +354,13 @@ class FieldOpsService:
             scope=await self._scope(actor),
             visit_date=visit_date,
             customer_id=customer_id,
+            status=status,
+            search=search,
             page=page,
             page_size=page_size,
         )
-        return [VisitSummary.model_validate(v) for v in items], total
+        summaries = [VisitSummary.model_validate(v) for v in items]
+        return await attach_names(self.session, summaries), total
 
     async def create_visit(self, *, payload: VisitCreate, actor: User) -> VisitSummary:
         customer = await self.repo.get_customer(payload.customer_id)
@@ -561,6 +581,7 @@ class FieldOpsService:
         actor: User,
         status: LeadStatus | None = None,
         band: str | None = None,
+        search: str | None = None,
         sort: str = "created",
         page: int = 1,
         page_size: int = 50,
@@ -569,21 +590,28 @@ class FieldOpsService:
             scope=await self._scope(actor),
             status=status,
             band=band,
+            search=search,
             sort=sort,
             page=page,
             page_size=page_size,
         )
-        return [LeadSummary.model_validate(item) for item in items], total
+        summaries = [LeadSummary.model_validate(item) for item in items]
+        return await attach_names(self.session, summaries), total
 
     async def create_lead(self, *, payload: LeadCreate, actor: User) -> LeadSummary:
+        owner = actor
+        if payload.assigned_user_id is not None and payload.assigned_user_id != actor.id:
+            owner = await self._resolve_assignee(
+                scope=await self._scope(actor), user_id=payload.assigned_user_id
+            )
         lead = Lead(
             company_name=payload.company_name.strip(),
             contact_person=payload.contact_person.strip(),
             phone=payload.phone.strip(),
             segment=payload.segment,
             territory_id=payload.territory_id or actor.territory_id,
-            team_id=actor.team_id,
-            user_id=actor.id,
+            team_id=owner.team_id,
+            user_id=owner.id,
             estimated_monthly_consumption=payload.estimated_monthly_consumption,
             consumption_unit=payload.consumption_unit,
             deal_value=payload.deal_value,
@@ -602,22 +630,43 @@ class FieldOpsService:
             entity_id=str(lead.id),
             actor_user_id=actor.id,
             actor_role=actor.role.value,
-            new_values={"company_name": lead.company_name, "status": lead.status.value},
+            new_values={
+                "company_name": lead.company_name,
+                "status": lead.status.value,
+                "assigned_user_id": str(owner.id),
+            },
         )
+        await Notices(self.session).lead_assigned(lead, actor)
         await LeadScoringService(self.session).recompute([lead.id])
         await self.session.commit()
-        return LeadSummary.model_validate(lead)
+        return await self._lead_summary(lead)
 
     async def update_lead(self, *, lead_id: UUID, payload: LeadUpdate, actor: User) -> LeadSummary:
         lead = await self.repo.get_lead(lead_id)
         if lead is None:
             raise NotFoundException("Lead not found", code="LEAD_NOT_FOUND")
-        await self._assert_record_access(actor=actor, owner_id=lead.user_id, team_id=lead.team_id)
+        scope = await self._assert_record_access(
+            actor=actor, owner_id=lead.user_id, team_id=lead.team_id
+        )
         changes = payload.model_dump(exclude_unset=True)
         if "source" in changes and changes["source"]:
             changes["source"] = changes["source"].strip().lower()
         old_values: dict[str, Any] = {}
         new_values: dict[str, Any] = {}
+        new_owner = changes.pop("assigned_user_id", None)
+        if new_owner is not None and new_owner != lead.user_id:
+            if scope.is_executive:
+                raise ForbiddenException(
+                    "Only supervisors and administrators can reassign leads",
+                    code="REASSIGN_FORBIDDEN",
+                )
+            assignee = await self._resolve_assignee(scope=scope, user_id=new_owner)
+            old_values["assigned_user_id"] = str(lead.user_id)
+            new_values["assigned_user_id"] = str(assignee.id)
+            # Visibility follows the owner, as for customers.
+            lead.user_id = assignee.id
+            lead.team_id = assignee.team_id
+            await Notices(self.session).lead_assigned(lead, actor)
         for field, value in changes.items():
             current = getattr(lead, field)
             if current != value:
@@ -637,7 +686,7 @@ class FieldOpsService:
             )
             await LeadScoringService(self.session).recompute([lead.id])
         await self.session.commit()
-        return LeadSummary.model_validate(lead)
+        return await self._lead_summary(lead)
 
     async def update_lead_status(
         self, *, lead_id: UUID, status: LeadStatus, actor: User
@@ -662,7 +711,7 @@ class FieldOpsService:
             new_values={"status": status.value},
         )
         await self.session.commit()
-        return LeadSummary.model_validate(lead)
+        return await self._lead_summary(lead)
 
     async def list_sample_trials(
         self, *, actor: User, page: int = 1, page_size: int = 50

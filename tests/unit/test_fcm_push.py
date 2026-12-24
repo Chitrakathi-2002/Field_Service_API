@@ -59,7 +59,13 @@ async def test_fcm_sender_success_and_invalid_token_detection() -> None:
     mock_send.assert_called_once()
 
 
-async def test_dispatch_removes_invalid_device_tokens(db_session) -> None:
+async def test_dispatch_removes_invalid_device_tokens(
+    db_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import notification_service as ns
+
+    # Quiet hours would hold the push back, so the result must not depend on the time of day.
+    monkeypatch.setattr(ns, "quiet_until", lambda now, s: None)
     user = User(
         name="Push User",
         email="push@fieldservice.com",

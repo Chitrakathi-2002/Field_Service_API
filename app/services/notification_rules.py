@@ -144,7 +144,7 @@ async def overdue_followup_digest(session: AsyncSession, now: datetime | None = 
             title=f"Team: {total} overdue follow-up{'s' if total != 1 else ''}",
             body=top,
             dedupe_key=f"followup_overdue_team:{tid}:{today.isoformat()}",
-            route="/team",
+            route="/my-team",
             now=now,
         )
         created += res is not None
@@ -264,7 +264,7 @@ async def attendance_reminders(session: AsyncSession, now: datetime | None = Non
                     title=f"{len(people)} team member(s) still checked in",
                     body=", ".join(people[:10]),
                     dedupe_key=f"checkout_team:{tid}:{today.isoformat()}",
-                    route="/team",
+                    route="/my-team",
                     now=now,
                 )
                 created += res is not None
@@ -514,17 +514,27 @@ async def invoice_overdue(session: AsyncSession, now: datetime | None = None) ->
         .scalars()
         .all()
     )
-    customers = await _names(session, Customer, {p.customer_id for p in rows})
+    ids = {p.customer_id for p in rows}
+    customers = await _names(session, Customer, ids)
+    # The executive who looks after the customer collects, whoever raised the invoice.
+    owners = dict(
+        (
+            await session.execute(
+                select(Customer.id, Customer.assigned_user_id).where(Customer.id.in_(ids))
+            )
+        ).all()
+    )
     created = 0
     for p in rows:
-        if p.user_id is None:
+        collector = owners.get(p.customer_id) or p.user_id
+        if collector is None:
             continue
         outstanding = p.due_amount - (p.collected_amount or 0)
         if outstanding <= 0:
             continue
         days = marks[p.due_date]
         res = await svc.notify(
-            user_id=p.user_id,
+            user_id=collector,
             category=Cat.INVOICES.value,
             rule_key="invoice_overdue",
             title=f"Payment overdue by {days} day{'s' if days != 1 else ''}",

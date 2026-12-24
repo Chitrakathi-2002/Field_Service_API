@@ -11,6 +11,7 @@ from app.schemas.team import (
     TeamCreate,
     TeamDetail,
     TeamMemberAssignRequest,
+    TeamPerson,
     TeamSummary,
     TeamUpdate,
     TerritorySummary,
@@ -50,15 +51,25 @@ async def get_my_teams(
     return ApiResponse(data=await TeamService(db).get_my_teams(actor=current_user))
 
 
+@router.get("/people", response_model=ApiResponse[list[TeamPerson]])
+async def list_people(
+    actor: User = Depends(require_roles(UserRole.SALES_ADMINISTRATOR, UserRole.SALES_SUPERVISOR)),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[list[TeamPerson]]:
+    """Active supervisors and executives the user manages, to assign work to."""
+    return ApiResponse(data=await TeamService(db).list_people(actor=actor))
+
+
 @router.get("", response_model=PaginatedResponse[TeamSummary])
 async def list_teams(
+    search: str | None = Query(None, max_length=100),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     _: User = Depends(require_roles(UserRole.SALES_ADMINISTRATOR)),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[TeamSummary]:
     """List all teams (Sales Administrator only)."""
-    items, total = await TeamService(db).list_teams(page=page, page_size=page_size)
+    items, total = await TeamService(db).list_teams(search=search, page=page, page_size=page_size)
     return PaginatedResponse(
         data=items,
         meta=PaginationMeta(page=page, page_size=page_size, total=total),

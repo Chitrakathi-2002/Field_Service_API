@@ -455,7 +455,7 @@ class AlertService:
         )
         rows = (
             await self.session.execute(
-                q.order_by(PerformanceAlert.opened_at.desc())
+                q.order_by(PerformanceAlert.opened_at.desc(), PerformanceAlert.id)
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             )

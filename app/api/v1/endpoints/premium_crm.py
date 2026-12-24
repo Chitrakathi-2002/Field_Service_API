@@ -52,21 +52,24 @@ async def find_duplicates(
     )
 
 
-@router.get("/customers/duplicate-groups", response_model=ApiResponse[list[DuplicateGroup]])
+@router.get("/customers/duplicate-groups", response_model=PaginatedResponse[DuplicateGroup])
 async def duplicate_groups(
-    limit: int = Query(50, ge=1, le=200),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
     _: User = Depends(admin_only),
     db: AsyncSession = Depends(get_db),
-) -> ApiResponse[list[DuplicateGroup]]:
-    groups = await DuplicateService(db).groups(limit=limit)
-    return ApiResponse(
+) -> PaginatedResponse[DuplicateGroup]:
+    groups = await DuplicateService(db).groups()
+    start = (page - 1) * page_size
+    return PaginatedResponse(
         data=[
             DuplicateGroup(
                 reason=g["reason"],
                 customers=[CustomerSummary.model_validate(c) for c in g["customers"]],
             )
-            for g in groups
-        ]
+            for g in groups[start : start + page_size]
+        ],
+        meta=PaginationMeta(page=page, page_size=page_size, total=len(groups)),
     )
 
 

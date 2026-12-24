@@ -37,17 +37,28 @@ def _range(start: date | None, end: date | None) -> tuple[date, date]:
 
 
 # ---------------------------------------------------------------------- targets
-@router.get("/targets", response_model=ApiResponse[list[dict]])
+@router.get("/targets", response_model=PaginatedResponse[dict])
 async def list_targets(
     period_type: str = Query("month", pattern="^(week|month)$"),
     period_start: date | None = None,
+    kind: str | None = Query(None, pattern="^(team|individual)$"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
     actor: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> ApiResponse[list[dict]]:
+) -> PaginatedResponse[dict]:
     """Targets for one period with progress and pace (defaults to the current period)."""
     start = period_start or period_bounds(period_type, business_today())[0]
-    return ApiResponse(
-        data=await TargetService(db).list(actor=actor, period_type=period_type, period_start=start)
+    items, total = await TargetService(db).list(
+        actor=actor,
+        period_type=period_type,
+        period_start=start,
+        kind=kind,
+        page=page,
+        page_size=page_size,
+    )
+    return PaginatedResponse(
+        data=items, meta=PaginationMeta(page=page, page_size=page_size, total=total)
     )
 
 

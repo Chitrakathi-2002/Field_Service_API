@@ -2,6 +2,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.models.user import UserRole
 from app.schemas.user import UserSummary
 
 
@@ -44,6 +45,17 @@ class TeamSummary(BaseModel):
     supervisor_id: UUID | None = None
     is_active: bool
     member_count: int = 0
+
+
+class TeamPerson(BaseModel):
+    """Someone work can be assigned to."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    role: UserRole
+    team_id: UUID | None = None
 
 
 class TeamDetail(TeamSummary):

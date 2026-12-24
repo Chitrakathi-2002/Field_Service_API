@@ -30,6 +30,7 @@ from app.schemas.auth import RegisterRequest, TokenResponse
 from app.schemas.user import UserSummary
 from app.services.audit_service import AuditService
 from app.services.email_service import EmailService
+from app.services.notices import Notices
 
 logger = logging.getLogger(__name__)
 
@@ -272,6 +273,7 @@ class AuthService:
             new_values={"email": email},
             ip_address=ip_address,
         )
+        await Notices(self.session).access_requested(user)
         await self.session.commit()
 
     # ------------------------------------------------------------------ passwords
@@ -364,7 +366,8 @@ class AuthService:
         if issued is None:
             return False
         user, raw = issued
-        link = f"{settings.public_app_url.rstrip('/')}/reset-password?token={raw}"
+        # The web app uses hash URLs. The fragment also keeps the token out of server logs.
+        link = f"{settings.public_app_url.rstrip('/')}/#/reset-password?token={raw}"
         await self.email.send(
             to=user.email,
             subject="Reset your Field Service password",

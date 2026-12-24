@@ -7,8 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.scope import DataScope
 from app.models.customer import Customer, CustomerSegment, Product
 from app.models.lead import Lead, LeadStatus, SampleTrial
-from app.models.visit import FollowUp, FollowUpStatus, Visit
-from app.repositories.base import paginate_query
+from app.models.user import User
+from app.models.visit import FollowUp, FollowUpStatus, Visit, VisitStatus
+from app.repositories.base import contains, paginate_query
 
 
 class FieldOpsRepository:
@@ -35,23 +36,28 @@ class FieldOpsRepository:
         segment: CustomerSegment | None = None,
         status: str | None = None,
         include_archived: bool = False,
+        archived: bool = False,
     ) -> tuple[list[Customer], int]:
-        query = select(Customer).order_by(Customer.created_at.desc())
+        query = select(Customer).order_by(Customer.created_at.desc(), Customer.id)
         query = scope.apply(query, Customer, owner_field="assigned_user_id")
-        if not include_archived:
+        if archived:
+            query = query.where(
+                Customer.archived_at.is_not(None), Customer.merged_into_id.is_(None)
+            )
+        elif not include_archived:
             query = query.where(Customer.archived_at.is_(None))
         if segment is not None:
             query = query.where(Customer.segment == segment)
         if status:
             query = query.where(Customer.status == status.lower().strip())
-        if search:
-            term = f"%{search.strip()}%"
+        if search and search.strip():
             query = query.where(
-                or_(
-                    Customer.company_name.ilike(term),
-                    Customer.contact_person.ilike(term),
-                    Customer.city.ilike(term),
-                    Customer.mobile.ilike(term),
+                contains(
+                    search,
+                    Customer.company_name,
+                    Customer.contact_person,
+                    Customer.city,
+                    Customer.mobile,
                 )
             )
         return await paginate_query(self.session, query, page=page, page_size=page_size)
@@ -71,15 +77,29 @@ class FieldOpsRepository:
         scope: DataScope,
         visit_date: date | None = None,
         customer_id: UUID | None = None,
+        status: VisitStatus | None = None,
+        search: str | None = None,
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[Visit], int]:
-        query = select(Visit).order_by(Visit.visit_date.desc(), Visit.visit_time.desc())
+        query = select(Visit).order_by(Visit.visit_date.desc(), Visit.visit_time.desc(), Visit.id)
         query = scope.apply(query, Visit, owner_field="user_id")
         if visit_date is not None:
             query = query.where(Visit.visit_date == visit_date)
         if customer_id is not None:
             query = query.where(Visit.customer_id == customer_id)
+        if status is not None:
+            query = query.where(Visit.status == status)
+        if search and search.strip():
+            query = query.where(
+                or_(
+                    contains(search, Visit.visit_purpose),
+                    Visit.customer_id.in_(
+                        select(Customer.id).where(contains(search, Customer.company_name))
+                    ),
+                    Visit.user_id.in_(select(User.id).where(contains(search, User.name))),
+                )
+            )
         return await paginate_query(self.session, query, page=page, page_size=page_size)
 
     async def get_visit(self, visit_id: UUID) -> Visit | None:
@@ -103,7 +123,7 @@ class FieldOpsRepository:
         page_size: int = 50,
     ) -> tuple[list[FollowUp], int]:
         query = select(FollowUp).order_by(
-            FollowUp.scheduled_date.asc(), FollowUp.scheduled_time.asc()
+            FollowUp.scheduled_date.asc(), FollowUp.scheduled_time.asc(), FollowUp.id
         )
         # Visible to whoever created it and whoever it is assigned to.
         query = scope.apply(
@@ -131,6 +151,7 @@ class FieldOpsRepository:
         scope: DataScope,
         status: LeadStatus | None = None,
         band: str | None = None,
+        search: str | None = None,
         sort: str = "created",
         page: int = 1,
         page_size: int = 50,
@@ -138,15 +159,19 @@ class FieldOpsRepository:
         if sort == "score":
             # Highest score first; closed leads (no score) last.
             query = select(Lead).order_by(
-                Lead.score.is_(None), Lead.score.desc(), Lead.created_at.desc()
+                Lead.score.is_(None), Lead.score.desc(), Lead.created_at.desc(), Lead.id
             )
         else:
-            query = select(Lead).order_by(Lead.created_at.desc())
+            query = select(Lead).order_by(Lead.created_at.desc(), Lead.id)
         query = scope.apply(query, Lead, owner_field="user_id")
         if status is not None:
             query = query.where(Lead.status == status)
         if band:
             query = query.where(Lead.score_band == band)
+        if search and search.strip():
+            query = query.where(
+                contains(search, Lead.company_name, Lead.contact_person, Lead.phone)
+            )
         return await paginate_query(self.session, query, page=page, page_size=page_size)
 
     async def get_lead(self, lead_id: UUID) -> Lead | None:
@@ -167,7 +192,7 @@ class FieldOpsRepository:
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[SampleTrial], int]:
-        query = select(SampleTrial).order_by(SampleTrial.created_at.desc())
+        query = select(SampleTrial).order_by(SampleTrial.created_at.desc(), SampleTrial.id)
         query = scope.apply(query, SampleTrial, owner_field="user_id")
         return await paginate_query(self.session, query, page=page, page_size=page_size)
 

@@ -58,6 +58,12 @@ NOTIFICATION_RULES = (
     "invoice_overdue",
     "tomorrow_plan",
     "performance_alert",
+    "access_request",
+    "record_assigned",
+    "expense_decided",
+    "complaint_update",
+    "target_set",
+    "team_change",
 )
 
 ALERT_RULES = (

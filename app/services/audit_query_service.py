@@ -110,7 +110,7 @@ class AuditQueryService:
         )
         rows = (
             await self.session.execute(
-                q.order_by(AuditLog.created_at.desc())
+                q.order_by(AuditLog.created_at.desc(), AuditLog.id)
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             )

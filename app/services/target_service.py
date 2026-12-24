@@ -5,7 +5,7 @@ from decimal import ROUND_DOWN, Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import case, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import business_today
@@ -18,6 +18,7 @@ from app.core.exceptions import (
 from app.core.scope import DataScope, resolve_scope
 from app.models.performance import SalesTarget, TargetMetric, TargetRevision
 from app.models.user import Team, User, UserRole
+from app.repositories.base import paginate_query
 from app.services.audit_service import AuditService
 from app.services.calendar_service import (
     leave_days,
@@ -27,6 +28,7 @@ from app.services.calendar_service import (
     validate_period_start,
 )
 from app.services.metrics_service import Audience, MetricsService, aggregate, metric_value
+from app.services.notices import Notices
 
 CENT = Decimal("0.01")
 
@@ -96,16 +98,47 @@ class TargetService:
         return target
 
     # ------------------------------------------------------------------ queries
-    async def list(
-        self, *, actor: User, period_type: str, period_start: date
-    ) -> list[dict[str, Any]]:
+    async def _period_query(
+        self, *, actor: User, period_type: str, period_start: date, kind: str | None = None
+    ):
+        """A period's targets this user may see: teams first, then people, each by name."""
         validate_period_start(period_type, period_start)
         scope = await resolve_scope(self.session, actor)
         q = self._visible_query(scope, actor).where(
             SalesTarget.period_type == period_type, SalesTarget.period_start == period_start
         )
-        targets = list((await self.session.execute(q)).scalars().all())
-        return await self._with_progress(targets)
+        if kind == "team":
+            q = q.where(SalesTarget.team_id.is_not(None))
+        elif kind == "individual":
+            q = q.where(SalesTarget.user_id.is_not(None))
+        return (
+            q.outerjoin(Team, Team.id == SalesTarget.team_id)
+            .outerjoin(User, User.id == SalesTarget.user_id)
+            .order_by(
+                case((SalesTarget.team_id.is_not(None), 0), else_=1),
+                Team.name,
+                User.name,
+                SalesTarget.metric,
+                SalesTarget.id,
+            )
+        )
+
+    async def list(
+        self,
+        *,
+        actor: User,
+        period_type: str,
+        period_start: date,
+        kind: str | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """One page of a period's targets. Progress is worked out for that page only."""
+        q = await self._period_query(
+            actor=actor, period_type=period_type, period_start=period_start, kind=kind
+        )
+        targets, total = await paginate_query(self.session, q, page=page, page_size=page_size)
+        return await self._with_progress(targets), total
 
     async def _names(self, targets: list[SalesTarget]) -> tuple[dict, dict]:
         uids = {t.user_id for t in targets if t.user_id}
@@ -189,7 +222,6 @@ class TargetService:
                         "locked": ended,
                     }
                 )
-        out.sort(key=lambda r: (r["owner_type"] != "team", r["owner_name"] or "", r["metric"]))
         return out
 
     # ------------------------------------------------------------------ commands
@@ -269,6 +301,7 @@ class TargetService:
                 "period": f"{period_type}:{period_start.isoformat()}",
             },
         )
+        await Notices(self.session).target_set(target, actor)
         if commit:
             await self.session.commit()
         return target
@@ -310,6 +343,7 @@ class TargetService:
             new_values={"value": str(new_value), "reason": reason},
         )
         target.target_value = new_value
+        await Notices(self.session).target_set(target, actor, changed=True)
         await self.session.commit()
         return target
 
@@ -480,9 +514,10 @@ class TargetService:
             new_values={"method": method, "shares": {str(k): str(v) for k, v in shares.items()}},
         )
         await self.session.commit()
-        return await self.list(
+        q = await self._period_query(
             actor=actor, period_type=team_target.period_type, period_start=team_target.period_start
         )
+        return await self._with_progress(list((await self.session.execute(q)).scalars().all()))
 
     async def copy_previous(self, *, actor: User, period_type: str, period_start: date) -> int:
         """Copy every target the actor manages from the previous period (existing ones kept)."""

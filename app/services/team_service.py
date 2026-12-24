@@ -16,9 +16,17 @@ from app.models.user import Team, TeamAssignmentHistory, User, UserRole, UserSta
 from app.models.visit import FollowUp, FollowUpStatus
 from app.repositories.team_repository import TeamRepository
 from app.repositories.user_repository import UserRepository
-from app.schemas.team import TeamCreate, TeamDetail, TeamSummary, TeamUpdate, TerritorySummary
+from app.schemas.team import (
+    TeamCreate,
+    TeamDetail,
+    TeamPerson,
+    TeamSummary,
+    TeamUpdate,
+    TerritorySummary,
+)
 from app.schemas.user import UserSummary
 from app.services.audit_service import AuditService
+from app.services.notices import Notices
 
 
 def _summary(team: Team) -> TeamSummary:
@@ -52,9 +60,11 @@ class TeamService:
         return [TerritorySummary.model_validate(t) for t in territories]
 
     async def list_teams(
-        self, *, page: int = 1, page_size: int = 20
+        self, *, search: str | None = None, page: int = 1, page_size: int = 20
     ) -> tuple[list[TeamSummary], int]:
-        teams, total = await self.team_repo.list_teams(page=page, page_size=page_size)
+        teams, total = await self.team_repo.list_teams(
+            search=search, page=page, page_size=page_size
+        )
         return [_summary(t) for t in teams], total
 
     async def get_team_detail(self, *, team_id: UUID, actor: User) -> TeamDetail:
@@ -79,6 +89,16 @@ class TeamService:
         if not teams:
             raise NotFoundException("No team assigned to your account", code="TEAM_NOT_ASSIGNED")
         return teams[0]
+
+    async def list_people(self, *, actor: User) -> list[TeamPerson]:
+        """Active supervisors and executives the actor manages, for pickers."""
+        scope = await resolve_scope(self.session, actor)
+        return [
+            TeamPerson.model_validate(u)
+            for u in await self.user_repo.list_active_staff(
+                None if scope.is_admin else scope.team_ids, me=actor.id
+            )
+        ]
 
     # ------------------------------------------------------------------ supervisor
     async def _validated_supervisor(self, supervisor_id: UUID) -> User:
@@ -192,6 +212,7 @@ class TeamService:
             ip_address=ip_address,
             request_id=request_id,
         )
+        await Notices(self.session).team_changed(user, team, actor)
         return transferred
 
     # ------------------------------------------------------------------ writes

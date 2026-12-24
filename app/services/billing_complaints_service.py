@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -20,6 +20,7 @@ from app.models.billing import (
     PaymentStatus,
 )
 from app.models.complaint import Complaint, ComplaintComment, ComplaintStatus
+from app.models.customer import Customer
 from app.models.user import User, UserRole
 from app.repositories.billing_complaints_repository import BillingComplaintsRepository
 from app.repositories.field_ops_repository import FieldOpsRepository
@@ -37,6 +38,8 @@ from app.schemas.billing_complaints import (
     PaymentSummary,
 )
 from app.services.audit_service import AuditService
+from app.services.name_lookup import attach_names
+from app.services.notices import Notices
 
 
 class BillingComplaintsService:
@@ -53,15 +56,39 @@ class BillingComplaintsService:
         scope.assert_access(owner_id=owner_id, team_id=team_id)
         return scope
 
+    async def _customer_of(self, record: Payment | Complaint, actor: User) -> Customer:
+        """The record's customer, once the actor is known to have access: they recorded it, look
+        after the customer, or manage the team."""
+        customer = await self.ops_repo.get_customer(record.customer_id)
+        assert customer is not None  # foreign key
+        scope = await resolve_scope(self.session, actor)
+        scope.assert_access(
+            owner_id=record.user_id,
+            team_id=record.team_id,
+            extra_owner_ids=(customer.assigned_user_id,),
+        )
+        return customer
+
     async def list_invoices(
-        self, *, actor: User, page: int = 1, page_size: int = 50
+        self,
+        *,
+        actor: User,
+        search: str | None = None,
+        from_date: date | None = None,
+        to_date: date | None = None,
+        page: int = 1,
+        page_size: int = 50,
     ) -> tuple[list[InvoiceSummary], int]:
         items, total = await self.repo.list_invoices(
             scope=await resolve_scope(self.session, actor),
+            search=search,
+            from_date=from_date,
+            to_date=to_date,
             page=page,
             page_size=page_size,
         )
-        return [InvoiceSummary.model_validate(x) for x in items], total
+        summaries = [InvoiceSummary.model_validate(x) for x in items]
+        return await attach_names(self.session, summaries), total
 
     async def create_invoice(self, *, payload: InvoiceCreate, actor: User) -> InvoiceSummary:
         customer = await self.ops_repo.get_customer(payload.customer_id)
@@ -136,16 +163,19 @@ class BillingComplaintsService:
         *,
         actor: User,
         status: PaymentStatus | None = None,
+        search: str | None = None,
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[PaymentSummary], int]:
         items, total = await self.repo.list_payments(
             scope=await resolve_scope(self.session, actor),
             status=status,
+            search=search,
             page=page,
             page_size=page_size,
         )
-        return [PaymentSummary.model_validate(x) for x in items], total
+        summaries = [PaymentSummary.model_validate(x) for x in items]
+        return await attach_names(self.session, summaries), total
 
     async def collect_payment(
         self, *, payment_id: UUID, collected_amount: Decimal, actor: User
@@ -153,7 +183,7 @@ class BillingComplaintsService:
         payment = await self.repo.get_payment(payment_id)
         if payment is None:
             raise NotFoundException("Payment not found", code="PAYMENT_NOT_FOUND")
-        await self._assert_access(actor=actor, owner_id=payment.user_id, team_id=payment.team_id)
+        await self._customer_of(payment, actor)
 
         if payment.status == PaymentStatus.COLLECTED:
             raise ConflictException("This payment is already fully collected", code="ALREADY_PAID")
@@ -190,16 +220,19 @@ class BillingComplaintsService:
         *,
         actor: User,
         status: ExpenseStatus | None = None,
+        search: str | None = None,
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[ExpenseClaimSummary], int]:
         items, total = await self.repo.list_expenses(
             scope=await resolve_scope(self.session, actor),
             status=status,
+            search=search,
             page=page,
             page_size=page_size,
         )
-        return [ExpenseClaimSummary.model_validate(x) for x in items], total
+        summaries = [ExpenseClaimSummary.model_validate(x) for x in items]
+        return await attach_names(self.session, summaries), total
 
     async def create_expense(
         self, *, payload: ExpenseClaimCreate, actor: User
@@ -253,6 +286,11 @@ class BillingComplaintsService:
                     code="SELF_APPROVAL_DENIED",
                 )
 
+        if claim.status != ExpenseStatus.PENDING:
+            raise ConflictException(
+                f"This claim was already {claim.status.value}", code="ALREADY_DECIDED"
+            )
+
         claim.status = ExpenseStatus.APPROVED if payload.approved else ExpenseStatus.REJECTED
         claim.approved_by = actor.id
         claim.approved_at = datetime.now(UTC)
@@ -265,6 +303,7 @@ class BillingComplaintsService:
             actor_role=actor.role.value,
             new_values={"status": claim.status.value},
         )
+        await Notices(self.session).expense_decided(claim, actor)
         await self.session.commit()
         return ExpenseClaimSummary.model_validate(claim)
 
@@ -273,16 +312,22 @@ class BillingComplaintsService:
         *,
         actor: User,
         status: ComplaintStatus | None = None,
+        search: str | None = None,
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[ComplaintSummary], int]:
         items, total = await self.repo.list_complaints(
             scope=await resolve_scope(self.session, actor),
             status=status,
+            search=search,
             page=page,
             page_size=page_size,
         )
-        return [ComplaintSummary.model_validate(x) for x in items], total
+        summaries = await attach_names(
+            self.session, [ComplaintSummary.model_validate(x) for x in items]
+        )
+        await attach_names(self.session, [c for s in summaries for c in s.comments])
+        return summaries, total
 
     async def create_complaint(self, *, payload: ComplaintCreate, actor: User) -> ComplaintSummary:
         customer = await self.ops_repo.get_customer(payload.customer_id)
@@ -322,6 +367,9 @@ class BillingComplaintsService:
                 "customer_id": str(customer.id),
             },
         )
+        await Notices(self.session).complaint_changed(
+            complaint, customer, actor, "New complaint", complaint.description
+        )
         await self.session.commit()
         refreshed = await self.repo.get_complaint(complaint.id)
         return ComplaintSummary.model_validate(refreshed)
@@ -332,11 +380,10 @@ class BillingComplaintsService:
         complaint = await self.repo.get_complaint(complaint_id)
         if complaint is None:
             raise NotFoundException("Complaint not found", code="COMPLAINT_NOT_FOUND")
-        await self._assert_access(
-            actor=actor, owner_id=complaint.user_id, team_id=complaint.team_id
-        )
+        customer = await self._customer_of(complaint, actor)
 
         old_status = complaint.status.value
+        newly_escalated = payload.is_escalated is True and not complaint.is_escalated
         complaint.status = payload.status
         await self.audit.record(
             action="COMPLAINT_UPDATED",
@@ -352,6 +399,14 @@ class BillingComplaintsService:
         if payload.is_escalated is not None:
             complaint.is_escalated = payload.is_escalated
             complaint.escalated_at = datetime.now(UTC) if payload.is_escalated else None
+        if newly_escalated or payload.status.value != old_status:
+            await Notices(self.session).complaint_changed(
+                complaint,
+                customer,
+                actor,
+                "Complaint escalated" if newly_escalated else f"Complaint {payload.status.value}",
+                payload.resolution_notes or f"Status: {payload.status.value}.",
+            )
         await self.session.commit()
         refreshed = await self.repo.get_complaint(complaint.id)
         return ComplaintSummary.model_validate(refreshed)
@@ -362,9 +417,7 @@ class BillingComplaintsService:
         complaint = await self.repo.get_complaint(complaint_id)
         if complaint is None:
             raise NotFoundException("Complaint not found", code="COMPLAINT_NOT_FOUND")
-        await self._assert_access(
-            actor=actor, owner_id=complaint.user_id, team_id=complaint.team_id
-        )
+        customer = await self._customer_of(complaint, actor)
 
         comment = ComplaintComment(
             complaint_id=complaint.id,
@@ -379,6 +432,9 @@ class BillingComplaintsService:
             entity_id=str(complaint.id),
             actor_user_id=actor.id,
             actor_role=actor.role.value,
+        )
+        await Notices(self.session).complaint_changed(
+            complaint, customer, actor, "New comment", comment.comment
         )
         await self.session.commit()
         return ComplaintCommentSummary.model_validate(comment)

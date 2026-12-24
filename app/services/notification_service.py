@@ -330,7 +330,7 @@ class NotificationService:
         rows = (
             (
                 await self.session.execute(
-                    base.order_by(Notification.created_at.desc())
+                    base.order_by(Notification.created_at.desc(), Notification.id)
                     .offset((page - 1) * page_size)
                     .limit(page_size)
                 )

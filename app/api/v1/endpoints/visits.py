@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models.user import User
+from app.models.visit import VisitStatus
 from app.schemas.common import ApiResponse, PaginatedResponse, PaginationMeta
 from app.schemas.field_ops import (
     FollowUpComplete,
@@ -25,6 +26,8 @@ router = APIRouter(tags=["Visits & Follow-Ups"])
 async def list_visits(
     visit_date: date | None = None,
     customer_id: UUID | None = None,
+    status_filter: VisitStatus | None = Query(None, alias="status"),
+    search: str | None = Query(None, max_length=100),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=100),
     actor: User = Depends(get_current_user),
@@ -34,6 +37,8 @@ async def list_visits(
         actor=actor,
         visit_date=visit_date,
         customer_id=customer_id,
+        status=status_filter,
+        search=search,
         page=page,
         page_size=page_size,
     )

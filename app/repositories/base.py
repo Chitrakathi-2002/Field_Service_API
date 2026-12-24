@@ -1,9 +1,15 @@
 from typing import TypeVar
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import ColumnElement, Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 T = TypeVar("T")
+
+
+def contains(search: str, *columns: ColumnElement[str]) -> ColumnElement[bool]:
+    """True where any column contains ``search`` (any case). ``%`` and ``_`` are plain text."""
+    term = search.strip()
+    return or_(*(c.icontains(term, autoescape=True) for c in columns))
 
 
 async def paginate_query(

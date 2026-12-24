@@ -71,7 +71,7 @@ async def list_jobs(
         query = query.where(BackgroundJob.correlation_id == correlation_id)
     total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
     rows = await db.execute(
-        query.order_by(BackgroundJob.created_at.desc())
+        query.order_by(BackgroundJob.created_at.desc(), BackgroundJob.id)
         .offset((page - 1) * page_size)
         .limit(page_size)
     )

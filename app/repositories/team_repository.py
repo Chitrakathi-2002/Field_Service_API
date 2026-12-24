@@ -1,11 +1,11 @@
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models.user import Team, Territory
-from app.repositories.base import paginate_query
+from app.models.user import Team, Territory, User
+from app.repositories.base import contains, paginate_query
 
 
 class TeamRepository:
@@ -47,8 +47,17 @@ class TeamRepository:
         )
         return list(result.scalars().all())
 
-    async def list_teams(self, *, page: int = 1, page_size: int = 20) -> tuple[list[Team], int]:
-        query = select(Team).options(selectinload(Team.members)).order_by(Team.name)
+    async def list_teams(
+        self, *, search: str | None = None, page: int = 1, page_size: int = 20
+    ) -> tuple[list[Team], int]:
+        query = select(Team).options(selectinload(Team.members)).order_by(Team.name, Team.id)
+        if search and search.strip():
+            query = query.where(
+                or_(
+                    contains(search, Team.name),
+                    Team.supervisor_id.in_(select(User.id).where(contains(search, User.name))),
+                )
+            )
         return await paginate_query(self.session, query, page=page, page_size=page_size)
 
     async def list_territories(self) -> list[Territory]:

@@ -25,6 +25,7 @@ router = APIRouter(tags=["Leads & Sample Trials"])
 async def list_leads(
     status_filter: LeadStatus | None = Query(None, alias="status"),
     band: str | None = Query(None, pattern="^(hot|warm|cold)$"),
+    search: str | None = Query(None, max_length=100),
     sort: str = Query("created", pattern="^(created|score)$"),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=100),
@@ -32,7 +33,13 @@ async def list_leads(
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[LeadSummary]:
     items, total = await FieldOpsService(db).list_leads(
-        actor=actor, status=status_filter, band=band, sort=sort, page=page, page_size=page_size
+        actor=actor,
+        status=status_filter,
+        band=band,
+        search=search,
+        sort=sort,
+        page=page,
+        page_size=page_size,
     )
     return PaginatedResponse(
         data=items, meta=PaginationMeta(page=page, page_size=page_size, total=total)

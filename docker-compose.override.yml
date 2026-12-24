@@ -26,6 +26,8 @@ services:
   migrate:
     build: *dev-build
     image: field-service-api:dev
+    volumes:
+      - ./alembic:/app/alembic:ro
 
   api:
     build: *dev-build

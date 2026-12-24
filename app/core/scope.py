@@ -5,7 +5,8 @@ Every list query and every per-record access check goes through a `DataScope`:
 * Sales Administrator  -> everything.
 * Sales Supervisor     -> records whose ``team_id`` is one of the teams they supervise.
                           A supervisor with no team sees **nothing** (never ``team_id IS NULL``).
-* Field Sales Executive -> records they own.
+* Field Sales Executive -> records they own, and the invoices, payments and complaints of the
+                          customers assigned to them.
 """
 
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from sqlalchemy import Select, false, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ForbiddenException
+from app.models.customer import Customer
 from app.models.user import Team, User, UserRole
 
 
@@ -55,6 +57,14 @@ class DataScope:
             getattr(model, f) for f in extra_owner_fields
         ]
         return query.where(or_(*[col == self.user_id for col in owner_columns]))
+
+    def apply_to_customer_records(self, query: Select, model: type) -> Select:
+        """Invoices, payments and complaints. An executive sees the ones they recorded and also
+        everything recorded for the customers assigned to them, whoever recorded it."""
+        if not self.is_executive:
+            return self.apply(query, model)
+        mine = select(Customer.id).where(Customer.assigned_user_id == self.user_id)
+        return query.where(or_(model.user_id == self.user_id, model.customer_id.in_(mine)))
 
     def can_access(
         self, *, owner_id: UUID | None, team_id: UUID | None, extra_owner_ids: tuple = ()
