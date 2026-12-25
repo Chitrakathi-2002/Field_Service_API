@@ -102,8 +102,10 @@ async def test_dispatch_removes_invalid_device_tokens(
     assert sent == 1
 
     remaining = (
-        await db_session.execute(select(DeviceToken.token).where(DeviceToken.user_id == user.id))
-    ).scalars().all()
+        (await db_session.execute(select(DeviceToken.token).where(DeviceToken.user_id == user.id)))
+        .scalars()
+        .all()
+    )
     assert remaining == ["tok-valid"]
 
     refreshed = await db_session.get(Notification, n.id)

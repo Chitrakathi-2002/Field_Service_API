@@ -1,0 +1,74 @@
+# Bring back an earlier version. Only by hand: Actions > Rollback > Run workflow.
+# The database stays as it is: migrations are never reversed automatically, because that can
+# destroy data. Production still asks for the approval.
+name: Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        options: [staging, production]
+        required: true
+      version:
+        description: Earlier version (v1.1.0) or full commit id
+        type: string
+        required: true
+      reason:
+        description: Why? Shown in the report
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash               # also stops when a command inside a pipe fails
+
+# A group of its own: a release that still waits for its approval must not hold up a rollback.
+# If a deployment is running at that moment, deploy.sh on the server waits for it.
+concurrency:
+  group: rollback-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  find:
+    name: Find the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.find.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: find
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          VERSION: ${{ inputs.version }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          stop() { echo "::error::$1"; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/main ] || stop "Start this workflow from the main branch."
+          [[ "$VERSION" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$ ]] || stop "Give a version like v1.1.0 or a full commit id."
+          commit="$(git rev-parse -q --verify "$VERSION^{commit}")" || stop "$VERSION does not exist."
+          git merge-base --is-ancestor "$commit" HEAD || stop "$VERSION is not on main."
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Rollback of $ENVIRONMENT to $VERSION"
+            echo "Reason: $REASON"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  rollback:
+    name: Rollback
+    needs: find
+    uses: ./.github/workflows/deploy.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: ${{ inputs.environment }}
+      image_tag: sha-${{ needs.find.outputs.commit }}
+      mode: rollback

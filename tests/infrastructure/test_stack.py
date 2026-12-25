@@ -1,7 +1,8 @@
 """Infrastructure tests against the *running* Docker stack.
 
     docker compose --env-file ../.env --profile test run --rm infra-tests
-    docker compose --env-file ../.env --profile monitoring --profile test run --rm infra-tests   # + monitoring checks
+    docker compose --env-file ../.env --profile monitoring --profile test run --rm infra-tests
+                                                                    # + monitoring checks
 
 Skipped unless INFRA_BASE_URL is set (it is, inside the infra-tests container). They seed the
 development accounts (idempotent), enqueue diagnostic jobs, and restart/stop the `db` container

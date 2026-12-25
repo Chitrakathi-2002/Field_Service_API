@@ -1,0 +1,97 @@
+# Installs one image on one server. Not started by itself: staging.yml, production.yml and
+# rollback.yml call it, so every deployment takes the same way.
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      image_tag:
+        description: Tag in the registry, sha-<commit>
+        type: string
+        required: true
+      mode:
+        description: deploy, or rollback (no backup and no migration)
+        type: string
+        default: deploy
+      ref:
+        description: Commit whose deploy files are used
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash               # also stops when a command inside a pipe fails
+
+jobs:
+  deploy:
+    name: ${{ inputs.mode }} on ${{ inputs.environment }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    # With required reviewers on the environment, the job waits here for the approval. Its
+    # variables, and the AWS role that trusts this environment, are out of reach until then.
+    environment:
+      name: ${{ inputs.environment }}
+      url: https://${{ vars.API_DOMAIN }}/api/v1/health/ready
+    permissions:
+      contents: read
+      id-token: write         # to sign in to AWS without a stored key
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      MODE: ${{ inputs.mode }}
+      IMAGE_TAG: ${{ inputs.image_tag }}
+      API_DOMAIN: ${{ vars.API_DOMAIN }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+    steps:
+      - name: Settings are complete
+        run: |
+          for name in API_DOMAIN AWS_REGION EC2_INSTANCE_ID ECR_REPOSITORY AWS_DEPLOY_ROLE_ARN; do
+            [ -n "${!name}" ] || { echo "::error::Variable $name is missing (Settings > Environments > $ENVIRONMENT)"; exit 1; }
+          done
+          [[ "$IMAGE_TAG" =~ ^sha-[0-9a-f]{40}$ ]] || { echo "::error::The image tag must be sha- and the full commit id"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Sign in to AWS
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: field-service-${{ inputs.environment }}-${{ github.run_id }}
+      - name: If the sign-in failed, show the identity that the AWS role must trust
+        if: failure()
+        run: |
+          token="$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)"
+          jq -rR 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | . + ("=" * ((4 - length % 4) % 4)) | @base64d | fromjson | "sub: \(.sub)"' <<< "$token"
+      - name: The image exists
+        run: |
+          aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids "imageTag=$IMAGE_TAG" \
+            --query 'imageDetails[0].{digest:imageDigest,pushed:imagePushedAt}' --output table
+      - name: Install it on the server
+        run: |
+          account="$(cut -d: -f5 <<< "$AWS_DEPLOY_ROLE_ARN")"
+          export IMAGE="$account.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPOSITORY:$IMAGE_TAG"
+          bash infrastructure/deploy/send_to_server.sh
+      - name: Check the API from outside
+        run: bash infrastructure/deploy/verify.sh "https://$API_DOMAIN" "$ENVIRONMENT" "$MODE"
+      - name: Report
+        if: always()
+        env:
+          RESULT: ${{ job.status }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          {
+            echo "### $MODE on $ENVIRONMENT: $RESULT"
+            echo "- Image: \`$IMAGE_TAG\`"
+            echo "- Address: https://$API_DOMAIN"
+            echo "- Started by: $ACTOR"
+          } >> "$GITHUB_STEP_SUMMARY"

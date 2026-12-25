@@ -1,0 +1,153 @@
+# The stack on one EC2 server (staging or production), started by deploy.sh in this folder.
+#
+# It is separate from docker-compose.yml on purpose. That file builds images, needs the local
+# database and monitoring settings, and fixes APP_ENV=production in its production overlay.
+# A server only pulls a finished image and uses the managed database (Supabase).
+#
+# deploy.sh writes, next to this file:
+#   compose.env    IMAGE, RELEASE, APP_ENV, API_DOMAIN ... (no secrets)
+#   app.env        the application's settings and secrets, read from AWS Parameter Store
+#   backup.env     the database address in the form pg_dump understands
+#   secrets/       the Firebase service account, when there is one
+
+name: field-service
+
+x-logging: &default-logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+x-app: &app
+  image: ${IMAGE:?deploy.sh sets IMAGE}
+  pull_policy: missing
+  env_file:
+    - path: ./app.env
+      format: raw                 # values are taken as they are: a "$" in a password is safe
+  volumes:
+    - ./secrets:/run/app-secrets:ro
+  read_only: true
+  tmpfs: ["/tmp:size=64m"]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  networks: [app]
+  logging: *default-logging
+
+x-app-env: &app-env
+  APP_ENV: ${APP_ENV:?deploy.sh sets APP_ENV}
+  APP_VERSION: ${RELEASE:?deploy.sh sets RELEASE}
+  LOG_FORMAT: json
+
+services:
+  # Run on its own by deploy.sh, before the new containers start.
+  migrate:
+    <<: *app
+    profiles: [ops]
+    command: ["sh", "-c", "python -m scripts.wait_for_db --timeout 90 && alembic upgrade head"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: migrate
+    restart: "no"
+
+  # Run on its own by deploy.sh, before the migration.
+  backup:
+    image: ${POSTGRES_CLIENT_IMAGE:-postgres:17-alpine}   # not older than the database server
+    profiles: [ops]
+    entrypoint: ["sh", "-c"]
+    command: ['pg_dump "$$BACKUP_DATABASE_URL" --schema=public --format=custom --no-owner --file="/backups/$$BACKUP_NAME" && pg_restore --list "/backups/$$BACKUP_NAME" > /dev/null']
+    env_file:
+      - path: ./backup.env
+        format: raw
+    environment:
+      BACKUP_NAME: ${RELEASE}.dump
+    volumes:
+      - ${BACKUP_DIR:?deploy.sh sets BACKUP_DIR}:/backups
+    networks: [app]
+    restart: "no"
+    logging: *default-logging
+
+  api:
+    <<: *app
+    container_name: field-service-api
+    environment:
+      <<: *app-env
+      SERVICE_NAME: api
+      # Only Caddy can reach this container, and it replaces any X-Forwarded-For a visitor sends.
+      FORWARDED_ALLOW_IPS: "*"
+    healthcheck:
+      # "ready" also needs the database to be on this image's migration. After a rollback the
+      # database may be ahead of the image, so deploy.sh then checks "live" instead.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/health/${HEALTH_PATH:-ready}', timeout=4)"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    restart: unless-stopped
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits: { memory: 768m }
+
+  worker:
+    <<: *app
+    container_name: field-service-worker
+    command: ["python", "-m", "app.worker"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: worker
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os,sys,time; sys.exit(time.time()-os.path.getmtime('/tmp/field-service-worker-heartbeat')>60)"
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 30s
+    restart: unless-stopped
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits: { memory: 512m }
+
+  # HTTPS. Gets and renews the certificate by itself; needs ports 80 and 443 open.
+  caddy:
+    image: ${CADDY_IMAGE:-caddy:2-alpine}
+    container_name: field-service-caddy
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - caddy_data:/data            # certificates: keep this volume
+      - caddy_config:/config
+    networks: [app]
+    restart: unless-stopped
+    logging: *default-logging
+
+configs:
+  caddyfile:
+    content: |
+      ${API_DOMAIN:?deploy.sh sets API_DOMAIN} {
+        encode zstd gzip
+        request_body {
+          max_size 10MB
+        }
+        header X-Content-Type-Options nosniff
+        reverse_proxy api:8000 {
+          # Requests wait while the API container is being replaced, instead of failing.
+          lb_try_duration 30s
+        }
+      }
+
+networks:
+  app:
+
+volumes:
+  caddy_data:
+  caddy_config:

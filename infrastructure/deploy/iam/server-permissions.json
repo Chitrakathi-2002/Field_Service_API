@@ -1,0 +1,30 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadTheSettingsOfThisEnvironment",
+      "Effect": "Allow",
+      "Action": "ssm:GetParametersByPath",
+      "Resource": [
+        "arn:aws:ssm:ap-south-1:ACCOUNT_ID:parameter/field-service/ENVIRONMENT",
+        "arn:aws:ssm:ap-south-1:ACCOUNT_ID:parameter/field-service/ENVIRONMENT/*"
+      ]
+    },
+    {
+      "Sid": "SignInToTheRegistry",
+      "Effect": "Allow",
+      "Action": "ecr:GetAuthorizationToken",
+      "Resource": "*"
+    },
+    {
+      "Sid": "DownloadImages",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "Resource": "arn:aws:ecr:ap-south-1:ACCOUNT_ID:repository/field-service-api"
+    }
+  ]
+}

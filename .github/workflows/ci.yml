@@ -1,0 +1,177 @@
+# Checks every pull request. staging.yml runs the same checks again on main before it deploys.
+# Needs no secrets, so it is safe for pull requests from forks.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:          # by hand, for a branch that has no pull request yet
+  workflow_call:
+    inputs:
+      keep_image:
+        description: Keep the tested image as an artifact, so that exactly this image is published
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash               # also stops when a command inside a pipe fails
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.14"      # as in infrastructure/docker/Dockerfile
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  lint:
+    name: Lint and format
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install ruff, in the version of requirements-dev.txt
+        run: pip install "$(grep '^ruff==' requirements-dev.txt)"
+      - run: ruff check --output-format=github .
+      - run: ruff format --check --diff .
+      - name: Shell scripts
+        run: shellcheck --severity=warning infrastructure/deploy/*.sh
+
+  types:
+    name: Types (information only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true   # the code was never type checked; see the testing guide for the plan
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt mypy==2.5.0
+      - name: mypy
+        run: |
+          mypy app --ignore-missing-imports --check-untyped-defs | tee mypy.txt || true
+          { echo "### Types"; tail -n 1 mypy.txt; } >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    name: Tests on PostgreSQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16.16-alpine3.24      # as in docker-compose.yml
+        env:
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: field_service_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d field_service_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      # Only the throwaway database above. The tests refuse a name without "test".
+      DATABASE_URL: postgresql+asyncpg://postgres:ci-only@localhost:5432/field_service_test
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:ci-only@localhost:5432/field_service_test
+      TEST_MIGRATIONS_DATABASE_URL: postgresql+asyncpg://postgres:ci-only@localhost:5432/field_service_test_migrations
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Exactly one newest migration
+        run: |
+          heads="$(alembic heads)"
+          echo "$heads"
+          [ "$(grep -c '(head)' <<< "$heads")" = 1 ] || {
+            echo "::error::Two migrations claim to be the newest. Set down_revision of yours to the one already on main."
+            exit 1
+          }
+      - name: "Migrations: apply, compare with the models, reverse, apply again"
+        run: |
+          PGPASSWORD=ci-only createdb -h localhost -U postgres field_service_test_migrations
+          pytest tests/migrations -v
+      - name: Unit, API, sign-in, role and database tests
+        run: pytest tests/unit tests/integration -q --durations=10 --junitxml=test-results.xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-results
+          path: test-results.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  image:
+    name: Docker image and deployment rehearsal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infrastructure/docker/Dockerfile
+          target: runtime
+          load: true
+          tags: field-service-api:ci
+          build-args: |
+            APP_VERSION=sha-${{ github.sha }}
+            GIT_SHA=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Known security holes in the image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: field-service-api:ci
+          severity: CRITICAL
+          ignore-unfixed: true      # only what an update can repair
+          exit-code: "1"
+          format: table
+      - name: Rehearse a deployment, a broken version and a rollback
+        run: bash infrastructure/deploy/rehearsal.sh field-service-api:ci
+      - name: Save the tested image
+        if: inputs.keep_image
+        run: docker save field-service-api:ci | zstd -T0 -o image.tar.zst
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.keep_image
+        with:
+          name: image
+          path: image.tar.zst
+          compression-level: 0
+          retention-days: 3
+
+  # The one check that branch protection asks for. Jobs can be added above without changing it.
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [lint, test, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Every required job must have succeeded
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS" > /dev/null

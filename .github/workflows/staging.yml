@@ -1,0 +1,74 @@
+# After every merge to main: all checks, publish the tested image, install it on staging.
+# Publishing and deploying start only when the repository variable STAGING_ENABLED is "true",
+# so main stays green until AWS is set up.
+name: Staging
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash               # also stops when a command inside a pipe fails
+
+concurrency:
+  group: staging
+  cancel-in-progress: false   # never stop a deployment halfway; the newest merge waits its turn
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+    with:
+      keep_image: ${{ vars.STAGING_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
+
+  publish:
+    name: Publish the image
+    needs: ci
+    if: vars.STAGING_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: registry     # no approval; its AWS role can only push images
+    permissions:
+      id-token: write
+    env:
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      IMAGE_TAG: sha-${{ github.sha }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_REGISTRY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - id: registry
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+      - name: Push the image that was tested
+        env:
+          REGISTRY: ${{ steps.registry.outputs.registry }}
+        run: |
+          # Tags cannot be overwritten. When this workflow runs again, the image is already there.
+          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids "imageTag=$IMAGE_TAG" > /dev/null 2>&1; then
+            echo "$IMAGE_TAG is already published"
+            exit 0
+          fi
+          zstd -dc image.tar.zst | docker load
+          docker tag field-service-api:ci "$REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          docker push "$REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+
+  deploy:
+    name: Staging
+    needs: publish
+    uses: ./.github/workflows/deploy.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: staging
+      image_tag: sha-${{ github.sha }}
+      ref: ${{ github.sha }}
