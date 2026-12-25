@@ -18,6 +18,7 @@ from app.models.billing import (
     Invoice,
     InvoiceItem,
     Payment,
+    PaymentReceipt,
     PaymentStatus,
 )
 from app.models.complaint import Complaint, ComplaintComment, ComplaintStatus
@@ -167,8 +168,11 @@ class BillingComplaintsService:
     async def collect_payment(
         self, *, payment_id: UUID, collected_amount: Decimal, actor: User
     ) -> PaymentSummary:
+        # Locked, so two collections at the same moment add up instead of one replacing the other.
         payment = require_found(
-            await self.repo.get_payment(payment_id), "Payment not found", "PAYMENT_NOT_FOUND"
+            await self.repo.get_payment(payment_id, lock=True),
+            "Payment not found",
+            "PAYMENT_NOT_FOUND",
         )
         await self._customer_of(payment, actor)
 
@@ -182,6 +186,14 @@ class BillingComplaintsService:
             )
         payment.collected_amount = payment.collected_amount + collected_amount
         payment.collected_date = utcnow()
+        self.session.add(
+            PaymentReceipt(
+                payment_id=payment.id,
+                amount=collected_amount,
+                received_at=payment.collected_date,
+                collected_by=actor.id,
+            )
+        )
         payment.status = (
             PaymentStatus.COLLECTED
             if payment.collected_amount >= payment.due_amount

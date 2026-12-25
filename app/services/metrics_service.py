@@ -19,14 +19,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.clock import as_utc, business_day_bounds_utc, business_today, utcnow
 from app.core.exceptions import ForbiddenException
 from app.core.scope import DataScope
-from app.models.billing import Invoice, Payment
+from app.models.billing import Invoice, Payment, PaymentReceipt
 from app.models.customer import Customer
 from app.models.lead import CLOSED_LEAD_STATUSES, Lead, LeadStatus
 from app.models.performance import DailyUserMetric
 from app.models.tracking import Attendance, DailyRoute, LocationPing
-from app.models.user import User, UserRole
+from app.models.user import TeamAssignmentHistory, User, UserRole
 from app.models.visit import FollowUp, FollowUpStatus, VerificationStatus, Visit, VisitStatus
 from app.services.route_analysis import Fix, route_distance_m, usable
+from app.services.settings_service import load_settings
 
 INT_METRICS = (
     "visits",
@@ -145,10 +146,37 @@ class MetricsService:
         )
         return {u.id: u for u in rows}
 
-    async def compute_day(self, day: date) -> list[dict[str, Any]]:
-        """Every non-admin user's numbers for one business day (from the source tables)."""
+    async def teams_on(self, day: date, people: dict[UUID, User]) -> dict[UUID, UUID | None]:
+        """The team each person was in at the end of ``day``, so counting an old day again does
+        not move its numbers to the team they are in now."""
+        teams = {uid: u.team_id for uid, u in people.items()}
+        if day >= business_today():
+            return teams
+        stored = await self.session.execute(
+            select(DailyUserMetric.user_id, DailyUserMetric.team_id).where(
+                DailyUserMetric.day == day
+            )
+        )
+        teams.update({uid: team_id for uid, team_id in stored if uid in teams})
+        # Newest move first: what remains is where the first move after that day started from.
+        _, end = business_day_bounds_utc(day)
+        moves = await self.session.execute(
+            select(TeamAssignmentHistory.user_id, TeamAssignmentHistory.from_team_id)
+            .where(TeamAssignmentHistory.created_at >= end)
+            .order_by(TeamAssignmentHistory.created_at.desc())
+        )
+        teams.update({uid: team_id for uid, team_id in moves if uid in teams})
+        return teams
+
+    async def compute_day(self, day: date, *, from_pings: bool = True) -> list[dict[str, Any]]:
+        """Every non-admin user's numbers for one business day (from the source tables).
+
+        ``from_pings=False`` leaves the distance out for people whose route is not built yet
+        (still on duty): reading every GPS point is too slow for a list that keeps refreshing.
+        """
         people = await self._people()
-        rows = {uid: empty_row(uid, u.team_id, day) for uid, u in people.items()}
+        teams = await self.teams_on(day, people)
+        rows = {uid: empty_row(uid, teams[uid], day) for uid in people}
         start, end = business_day_bounds_utc(day)
 
         def put(uid: UUID | None, metric: str, value: Any) -> None:
@@ -226,10 +254,11 @@ class MetricsService:
         for uid, total in (await self.session.execute(q)).all():
             put(uid, "revenue_invoiced", Decimal(total or 0))
 
-        # Collections are attributed to the day of the latest collection on each payment.
+        # Each part of a payment counts on the day it was collected.
         q = (
-            select(Payment.user_id, func.sum(Payment.collected_amount))
-            .where(Payment.collected_date >= start, Payment.collected_date < end)
+            select(Payment.user_id, func.sum(PaymentReceipt.amount))
+            .join(PaymentReceipt, PaymentReceipt.payment_id == Payment.id)
+            .where(PaymentReceipt.received_at >= start, PaymentReceipt.received_at < end)
             .group_by(Payment.user_id)
         )
         for uid, total in (await self.session.execute(q)).all():
@@ -260,13 +289,17 @@ class MetricsService:
             put(uid, "followups_overdue", int(n))
 
         now = utcnow()
+        on_duty: set[UUID] = set()
         for a in (
             await self.session.execute(select(Attendance).where(Attendance.work_date == day))
         ).scalars():
             if a.user_id not in rows or a.check_in_at is None:
                 continue
+            on_duty.add(a.user_id)
             if a.worked_minutes is not None:
                 minutes = a.worked_minutes
+            elif day < business_today():
+                minutes = 0  # never checked out: when the work ended is not known
             else:
                 minutes = int((now - (as_utc(a.check_in_at) or now)).total_seconds() // 60)
             put(a.user_id, "duty_minutes", max(0, minutes))
@@ -280,38 +313,66 @@ class MetricsService:
         }
         for uid, metres in stored.items():
             put(uid, "distance_km", round(metres / 1000, 2))
-        if day >= business_today() - timedelta(days=1):
-            pings = (
-                (
-                    await self.session.execute(
-                        select(LocationPing)
-                        .where(LocationPing.recorded_at >= start, LocationPing.recorded_at < end)
-                        .order_by(LocationPing.user_id, LocationPing.recorded_at)
-                    )
+        # Points are only recorded on duty; naming the people lets the query use its index.
+        waiting = on_duty - stored.keys()
+        if from_pings and waiting:
+            pings = await self.session.execute(
+                select(
+                    LocationPing.user_id,
+                    LocationPing.recorded_at,
+                    LocationPing.lat,
+                    LocationPing.lng,
+                    LocationPing.accuracy_m,
                 )
-                .scalars()
-                .all()
+                .where(
+                    LocationPing.user_id.in_(waiting),
+                    LocationPing.recorded_at >= start,
+                    LocationPing.recorded_at < end,
+                )
+                .order_by(LocationPing.user_id, LocationPing.recorded_at)
             )
             by_user: dict[UUID, list[Fix]] = defaultdict(list)
-            for p in pings:
-                if p.user_id not in stored:
-                    by_user[p.user_id].append(
-                        Fix(as_utc(p.recorded_at) or p.recorded_at, p.lat, p.lng, p.accuracy_m)
-                    )
-            for uid, fixes in by_user.items():
-                put(uid, "distance_km", round(route_distance_m(usable(fixes, 50)) / 1000, 2))
+            for uid, at, lat, lng, accuracy in pings:
+                by_user[uid].append(Fix(as_utc(at) or at, lat, lng, accuracy))
+            if by_user:
+                limit = (await load_settings(self.session))["geofence.max_accuracy_m"]
+                for uid, fixes in by_user.items():
+                    metres = route_distance_m(usable(fixes, limit))
+                    put(uid, "distance_km", round(metres / 1000, 2))
 
         return list(rows.values())
 
-    async def store_day(self, day: date) -> int:
-        """(Re)compute and persist one past day. Idempotent."""
+    async def store_day(self, day: date) -> list[dict[str, Any]]:
+        """(Re)compute and persist one past day, and return its rows. Idempotent."""
         computed = await self.compute_day(day)
         await self.session.execute(delete(DailyUserMetric).where(DailyUserMetric.day == day))
         now = utcnow()
         for r in computed:
             self.session.add(DailyUserMetric(**r, computed_at=now))
         await self.session.flush()
-        return len(computed)
+        return computed
+
+    async def fill_missing(self, start: date, end: date) -> int:
+        """Store every day of [start, end] that has no stored numbers yet. Past days only."""
+        have = set(
+            (
+                await self.session.execute(
+                    select(DailyUserMetric.day)
+                    .where(DailyUserMetric.day >= start, DailyUserMetric.day <= end)
+                    .distinct()
+                )
+            ).scalars()
+        )
+        filled = 0
+        day = start
+        while day <= end:
+            if day not in have:
+                await self.store_day(day)
+                filled += 1
+            day += timedelta(days=1)
+        if filled:
+            await self.session.commit()
+        return filled
 
     async def rows(
         self, *, audience: Audience, start: date, end: date, team_id: UUID | None = None
@@ -321,26 +382,7 @@ class MetricsService:
         out: list[dict[str, Any]] = []
         past_end = min(end, today - timedelta(days=1))
         if start <= past_end:
-            have = set(
-                (
-                    await self.session.execute(
-                        select(DailyUserMetric.day)
-                        .where(DailyUserMetric.day >= start, DailyUserMetric.day <= past_end)
-                        .distinct()
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            day = start
-            filled = False
-            while day <= past_end:
-                if day not in have:
-                    await self.store_day(day)
-                    filled = True
-                day += timedelta(days=1)
-            if filled:
-                await self.session.commit()
+            await self.fill_missing(start, past_end)
             q = select(DailyUserMetric).where(
                 DailyUserMetric.day >= start, DailyUserMetric.day <= past_end
             )

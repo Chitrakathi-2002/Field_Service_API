@@ -18,6 +18,7 @@ from app.models.lead import Lead
 from app.models.notification import NotificationCategory as Cat
 from app.models.performance import SalesTarget
 from app.models.user import Team, User, UserRole
+from app.models.work_report import WorkReport
 from app.repositories.team_repository import TeamRepository
 from app.services.notification_service import NotificationService
 
@@ -148,6 +149,19 @@ class Notices:
             ),
             route="/targets",
             entity=("target", target.id),
+        )
+
+    async def work_report_reviewed(self, report: WorkReport, actor: User) -> None:
+        day = report.period_start
+        await self._tell(
+            [report.user_id],
+            actor_id=actor.id,
+            rule="work_report_review",
+            category=Cat.WORK_REPORTS,
+            title=f"Remark on your work report of {day.day} {day:%b}",
+            body=f"{actor.name}: {report.review_note}",
+            route=f"/work-reports/{report.user_id}/{report.period_type}/{day.isoformat()}",
+            entity=("work_report", report.id),
         )
 
     async def team_changed(self, user: User, team: Team | None, actor: User) -> None:

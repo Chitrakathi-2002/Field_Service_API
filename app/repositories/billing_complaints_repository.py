@@ -89,8 +89,11 @@ class BillingComplaintsRepository(BaseRepository):
             )
         return await paginate_query(self.session, query, page=page, page_size=page_size)
 
-    async def get_payment(self, payment_id: UUID) -> Payment | None:
-        return await self._one(select(Payment).where(Payment.id == payment_id))
+    async def get_payment(self, payment_id: UUID, *, lock: bool = False) -> Payment | None:
+        query = select(Payment).where(Payment.id == payment_id)
+        if lock:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        return await self._one(query)
 
     async def list_expenses(
         self,

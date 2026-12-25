@@ -65,6 +65,8 @@ NOTIFICATION_RULES = (
     "complaint_update",
     "target_set",
     "team_change",
+    "work_report_summary",
+    "work_report_review",
 )
 
 ALERT_RULES = (
@@ -367,6 +369,32 @@ _DEFS: tuple[SettingDef, ...] = (
     ),
     SettingDef(
         "alerts.notify_executive", True, "bool", "alerts", "Executives see their own alerts first"
+    ),
+    # Automatic work reports
+    SettingDef(
+        "work_reports.refresh_days",
+        7,
+        "int",
+        "work_reports",
+        "Late entries still change numbers and reports for (days)",
+        1,
+        30,
+    ),
+    SettingDef(
+        "work_reports.executive_access",
+        True,
+        "bool",
+        "work_reports",
+        "Executives can see their own work reports",
+    ),
+    SettingDef(
+        "work_reports.retention_days",
+        1095,
+        "int",
+        "work_reports",
+        "Work reports kept for (days)",
+        90,
+        3650,
     ),
     # Forecasting
     SettingDef(

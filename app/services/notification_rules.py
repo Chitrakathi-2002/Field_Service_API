@@ -551,6 +551,33 @@ async def invoice_overdue(session: AsyncSession, now: datetime | None = None) ->
     return created
 
 
+# ---------------------------------------------------------------------- work reports
+async def work_report_summary(session: AsyncSession, now: datetime | None = None) -> int:
+    """One message about yesterday's reports to each supervisor (their teams) and administrator
+    (everyone), however many executives there are."""
+    from app.services.work_reports.service import WorkReportService
+
+    now = now or utcnow()
+    day = business_today() - timedelta(days=1)
+    digests = await WorkReportService(session).digests(day)
+    svc = NotificationService(session)
+    created = 0
+    for user_id, (title, body) in digests.items():
+        res = await svc.notify(
+            user_id=user_id,
+            category=Cat.WORK_REPORTS.value,
+            rule_key="work_report_summary",
+            title=title,
+            body=body,
+            dedupe_key=f"work_reports:{user_id}:{day.isoformat()}",
+            route=f"/work-reports?date={day.isoformat()}",
+            now=now,
+        )
+        created += res is not None
+    await session.commit()
+    return created
+
+
 async def run_frequent(session: AsyncSession, now: datetime | None = None) -> dict[str, int]:
     return {
         "followup_reminders": await followup_reminders(session, now),
@@ -564,6 +591,7 @@ async def run_morning(session: AsyncSession, now: datetime | None = None) -> dic
         "overdue_digest": await overdue_followup_digest(session, now),
         "expense_digest": await pending_expense_digest(session, now),
         "target_pace": await target_pace(session, now),
+        "work_reports": await work_report_summary(session, now),
     }
 
 

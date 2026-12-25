@@ -17,6 +17,7 @@ from app.api.v1.endpoints import (
     tracking,
     users,
     visits,
+    work_reports,
 )
 
 api_router = APIRouter()
@@ -37,4 +38,5 @@ api_router.include_router(tracking.router)
 api_router.include_router(performance.router)
 api_router.include_router(notifications.router)
 api_router.include_router(reports.router)
+api_router.include_router(work_reports.router)
 api_router.include_router(system.router)

@@ -45,6 +45,7 @@ GENERIC_TEXT = {
     NotificationCategory.EXPENSES.value: "An expense claim needs your attention",
     NotificationCategory.INVOICES.value: "A payment is overdue",
     NotificationCategory.ALERTS.value: "You have a new performance alert",
+    NotificationCategory.WORK_REPORTS.value: "Work reports have been updated",
     NotificationCategory.SYSTEM.value: "You have a new notification",
 }
 
