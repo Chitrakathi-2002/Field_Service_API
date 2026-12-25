@@ -44,13 +44,14 @@ SCHEDULES: tuple[Schedule, ...] = (
     Schedule("scheduler-heartbeat", "system.scheduler_heartbeat", every=timedelta(minutes=1)),
     Schedule("daily-cleanup", "system.cleanup", daily_at=time(3, 15)),
     # Premium automation (times are BUSINESS_TIMEZONE). Order overnight: metrics -> routes ->
-    # scores -> alerts -> forecast, so alerts and forecasts see yesterday's stored numbers.
+    # scores -> alerts -> work reports -> forecast, so each sees yesterday's stored numbers.
     Schedule("notify-dispatch", "automation.dispatch", every=timedelta(minutes=1)),
     Schedule("notify-frequent", "automation.notify_frequent", every=timedelta(minutes=5)),
     Schedule("metrics-rollup", "automation.metrics", daily_at=time(0, 30)),
     Schedule("routes-build", "automation.routes", daily_at=time(0, 45)),
     Schedule("lead-scores", "automation.lead_scores", daily_at=time(1, 0)),
     Schedule("alerts-evaluate", "automation.alerts", daily_at=time(1, 30)),
+    Schedule("work-reports", "automation.work_reports", daily_at=time(1, 45)),
     Schedule("forecast-snapshot", "automation.forecast", daily_at=time(2, 0)),
     Schedule("premium-retention", "automation.retention", daily_at=time(3, 30)),
     Schedule("notify-morning", "automation.notify_morning", daily_at=time(8, 30)),

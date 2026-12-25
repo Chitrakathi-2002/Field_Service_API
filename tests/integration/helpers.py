@@ -1,3 +1,5 @@
+from functools import lru_cache
+
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -5,6 +7,12 @@ from app.core.security import hash_password
 from app.models.user import Team, User, UserRole
 
 PASSWORD = "Secret123!"
+
+
+@lru_cache
+def _password_hash() -> str:
+    """Hashing is slow on purpose; every test user has the same password."""
+    return hash_password(PASSWORD)
 
 
 async def login(client: AsyncClient, email: str, password: str = PASSWORD) -> dict:
@@ -31,7 +39,7 @@ async def make_user(
         name=name or email.split("@")[0],
         email=email,
         mobile=mobile,
-        password_hash=hash_password(PASSWORD),
+        password_hash=_password_hash(),
         role=role,
         team_id=team.id if team else None,
         is_active=True,

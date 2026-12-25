@@ -7,6 +7,8 @@ Adds, once (it checks for its own marker customer first):
 * 120 days of visits, invoices and payments so analytics, targets, alerts and the forecast
   have history (the forecast needs ``forecast.min_history_days`` = 90 days). The demo
   executives' join date is moved back too: alerts skip people who joined recently;
+* two weeks of check-ins with a late day, a forgotten check-out and a leave, so the automatic
+  work reports have something to say;
 * this month's team targets split across the executives, and a holiday;
 * overdue and upcoming follow-ups so reminders fire.
 
@@ -23,15 +25,16 @@ from decimal import Decimal
 from sqlalchemy import select
 
 import app.models  # noqa: F401  (registers every table)
-from app.core.clock import as_utc, business_today
+from app.core.clock import as_utc, business_day_bounds_utc, business_today
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.security import hash_password
 from app.core.text_match import normalize_mobile
-from app.models.billing import Invoice, Payment, PaymentStatus
+from app.models.billing import Invoice, Payment, PaymentReceipt, PaymentStatus
 from app.models.customer import Customer, CustomerSegment, RiskLevel
 from app.models.lead import Lead, LeadStatus
 from app.models.settings import Holiday
+from app.models.tracking import Attendance, AttendanceStatus
 from app.models.user import Team, User, UserRole
 from app.models.visit import FollowUp, FollowUpStatus, FollowUpType, Visit, VisitStatus
 from app.services.lead_scoring_service import LeadScoringService
@@ -39,6 +42,7 @@ from app.services.target_service import TargetService
 
 MARKER = "Demo: Sunrise Textiles"
 HISTORY_DAYS = 120
+CHECK_IN_DAYS = 14
 
 # Real-looking Pune business areas (approximate centres).
 PLACES = [
@@ -61,6 +65,23 @@ LEADS = [
     ("Demo: Viman Nagar Linen", "referral", 260_000, LeadStatus.CONVERTED, None),
     ("Demo: Kharadi Sportswear", "cold_call", 90_000, LeadStatus.LOST, None),
 ]
+
+
+def check_in(person: User, day: date, *, late: bool, forgot: bool) -> Attendance:
+    """A working day from 09:20 (or 10:05) to 18:30."""
+    midnight = business_day_bounds_utc(day)[0]
+    start = midnight + timedelta(hours=10, minutes=5) if late else midnight + timedelta(hours=9.3)
+    end = None if forgot else midnight + timedelta(hours=18.5)
+    return Attendance(
+        user_id=person.id,
+        team_id=person.team_id,
+        work_date=day,
+        status=AttendanceStatus.PRESENT.value,
+        check_in_at=start,
+        check_out_at=end,
+        worked_minutes=int((end - start).total_seconds() // 60) if end else None,
+        late_minutes=35 if late else 0,
+    )
 
 
 async def seed() -> None:
@@ -148,6 +169,26 @@ async def seed() -> None:
             if day.weekday() == 6:
                 continue
             for person in people:
+                if back <= CHECK_IN_DAYS:
+                    if person is second and back in (4, 5):
+                        session.add(
+                            Attendance(
+                                user_id=person.id,
+                                team_id=team.id,
+                                work_date=day,
+                                status=AttendanceStatus.LEAVE.value,
+                                note="Family function",
+                            )
+                        )
+                        continue
+                    session.add(
+                        check_in(
+                            person,
+                            day,
+                            late=person is executive and back % 5 == 2,
+                            forgot=person is second and back % 7 == 1,
+                        )
+                    )
                 mine = [c for c in real if c.assigned_user_id == person.id] or real
                 for _ in range(rng.randint(1, 3)):
                     c = rng.choice(mine)
@@ -187,24 +228,32 @@ async def seed() -> None:
                     await session.flush()
                     due = day + timedelta(days=30)
                     paid = due < today and rng.random() < 0.7
-                    session.add(
-                        Payment(
-                            customer_id=c.id,
-                            invoice_id=inv.id,
-                            user_id=person.id,
-                            team_id=team.id,
-                            due_amount=amount,
-                            payment_terms="30 days",
-                            due_date=due,
-                            status=PaymentStatus.COLLECTED
-                            if paid
-                            else (PaymentStatus.OVERDUE if due < today else PaymentStatus.PENDING),
-                            collected_amount=amount if paid else Decimal("0.00"),
-                            collected_date=datetime.combine(due, time(12), tzinfo=UTC)
-                            if paid
-                            else None,
-                        )
+                    paid_at = datetime.combine(due, time(12), tzinfo=UTC) if paid else None
+                    payment = Payment(
+                        customer_id=c.id,
+                        invoice_id=inv.id,
+                        user_id=person.id,
+                        team_id=team.id,
+                        due_amount=amount,
+                        payment_terms="30 days",
+                        due_date=due,
+                        status=PaymentStatus.COLLECTED
+                        if paid
+                        else (PaymentStatus.OVERDUE if due < today else PaymentStatus.PENDING),
+                        collected_amount=amount if paid else Decimal("0.00"),
+                        collected_date=paid_at,
                     )
+                    session.add(payment)
+                    if paid_at is not None:
+                        await session.flush()
+                        session.add(
+                            PaymentReceipt(
+                                payment_id=payment.id,
+                                amount=amount,
+                                received_at=paid_at,
+                                collected_by=person.id,
+                            )
+                        )
 
         # Leads with scoring inputs.
         now = datetime.now(UTC)

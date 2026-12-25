@@ -62,7 +62,8 @@ Field_Service_API/
 │   │   ├── lead.py                          # [Planned] Lead, SampleTrial
 │   │   ├── billing.py                       # [Planned] Invoice, InvoiceItem, Payment, ExpenseClaim
 │   │   ├── complaint.py                     # [Planned] Complaint, ComplaintMedia, ComplaintComment
-│   │   └── reporting.py                     # [Planned] EodReport, MarketIntel, SalesTarget, Dealer
+│   │   ├── reporting.py                     # [Planned] EodReport, MarketIntel, SalesTarget, Dealer
+│   │   └── work_report.py                   # WorkReport: one saved report per executive and period
 │   │
 │   ├── schemas/                             # Pydantic v2 DTOs (request validation & response serialization)
 │   │   ├── __init__.py
@@ -84,6 +85,7 @@ Field_Service_API/
 │   │   ├── audit_service.py                 # [Phase 1] Reusable audit event recorder
 │   │   ├── customer_access.py               # [Phase 1] Loads & checks the customer a new record is for
 │   │   ├── name_lookup.py                   # [Phase 1] id -> name lookups for responses
+│   │   ├── work_reports/                    # Automatic work reports: builder (data of a day), rating (rules), service
 │   │   └── <feature>_service.py             # [Planned] Domain workflows & transaction commits
 │   │
 │   ├── reports/                             # Downloads: registry, queries, Excel & PDF writers, invoice PDF
@@ -108,6 +110,7 @@ Field_Service_API/
 │               ├── expenses.py              # [Planned] Expense claims & approvals
 │               ├── complaints.py            # [Planned] Complaints, media & comments
 │               ├── reports.py               # [Planned] EOD reports, market intel, targets & analytics
+│               ├── work_reports.py          # /work-reports: list, counts, one report, review
 │               └── notifications.py         # [Planned] User notifications
 │
 ├── alembic/                                 # Database schema migrations (mandatory for all schema changes)
@@ -181,6 +184,9 @@ When adding a new domain (e.g., `customers`):
 | A new downloadable report | A query in `queries.py` and an entry in `REPORTS`; roles, screen, formats, limits and audit follow | `app/reports/registry.py` |
 | A rupee amount with paise, or in words | `inr(...)`, `rupees_in_words(...)` | `app/reports/words.py` |
 | A colour in the PDF and Excel files | A field of `ReportPalette`; one set per theme version, picked by `APP_THEME`; V1 is locked | `app/reports/palette.py` |
+| The numbers of one day for each person | `MetricsService.compute_day(day)`; Analytics and work reports both use it, so they always agree | `app/services/metrics_service.py` |
+| Money collected | `PaymentReceipt` rows (one per part payment), never `Payment.amount_paid` by date | `app/models/billing.py` |
+| A rule for the rating of a work report | `rate_day(...)`; no database needed | `app/services/work_reports/rating.py` |
 | The password rule | `StrongPassword` | `app/schemas/user.py` |
 
 Keep these differences. They are deliberate, not missed duplicates:

@@ -14,9 +14,9 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import business_day_bounds_utc, business_today, utcnow
-from app.models.performance import DailyUserMetric
 from app.models.system import AuditLog
 from app.models.tracking import DailyRoute, GeofenceEvent, LocationPing
+from app.models.work_report import WorkReport
 from app.services import notification_rules
 from app.services.alert_service import AlertService
 from app.services.forecast_service import ForecastService
@@ -25,6 +25,7 @@ from app.services.metrics_service import MetricsService
 from app.services.notification_service import NotificationService
 from app.services.settings_service import load_settings
 from app.services.tracking_service import TrackingService
+from app.services.work_reports.service import WorkReportService
 
 Runner = Callable[[AsyncSession, bool], Awaitable[dict[str, Any]]]
 
@@ -33,27 +34,18 @@ METRICS_BACKFILL_DAYS = 35
 
 
 async def _metrics(session: AsyncSession, force: bool) -> dict[str, Any]:
-    """Store yesterday's numbers and fill any missing day in the last few weeks."""
+    """Store the last days' numbers again, so entries made late are counted, and fill any
+    missing day in the last few weeks."""
     today = business_today()
     service = MetricsService(session)
-    start = today - timedelta(days=METRICS_BACKFILL_DAYS)
-    have = set(
-        (
-            await session.execute(
-                select(DailyUserMetric.day).distinct().where(DailyUserMetric.day >= start)
-            )
-        ).scalars()
-    )
-    stored = 0
-    day = start
-    while day < today:
-        recent = day >= today - timedelta(days=7 if force else 1)
-        if day not in have or recent:
-            await service.store_day(day)
-            stored += 1
-        day += timedelta(days=1)
+    recent = (await load_settings(session))["work_reports.refresh_days"]
+    for back in range(recent, 0, -1):
+        await service.store_day(today - timedelta(days=back))
     await session.commit()
-    return {"days_stored": stored}
+    filled = await service.fill_missing(
+        today - timedelta(days=METRICS_BACKFILL_DAYS), today - timedelta(days=1)
+    )
+    return {"days_stored": recent + filled}
 
 
 async def _lead_scores(session: AsyncSession, force: bool) -> dict[str, Any]:
@@ -112,6 +104,10 @@ async def _routes(session: AsyncSession, force: bool) -> dict[str, Any]:
     return {"routes_built": built, "stays_closed_for_users": len(stale)}
 
 
+async def _work_reports(session: AsyncSession, force: bool) -> dict[str, Any]:
+    return await WorkReportService(session).build_recent()
+
+
 async def _dispatch(session: AsyncSession, force: bool) -> dict[str, Any]:
     return {"pushed": await NotificationService(session).dispatch()}
 
@@ -136,7 +132,7 @@ async def _notify_evening(session: AsyncSession, force: bool) -> dict[str, Any]:
 
 
 async def _retention(session: AsyncSession, force: bool) -> dict[str, Any]:
-    """Delete raw location pings, routes and audit entries older than their retention."""
+    """Delete raw location pings, routes, work reports and audit entries past their retention."""
     s = await load_settings(session)
     now = utcnow()
     today = business_today()
@@ -149,6 +145,11 @@ async def _retention(session: AsyncSession, force: bool) -> dict[str, Any]:
         "daily_routes": await session.execute(
             delete(DailyRoute).where(
                 DailyRoute.route_date < today - timedelta(days=s["tracking.route_retention_days"])
+            )
+        ),
+        "work_reports": await session.execute(
+            delete(WorkReport).where(
+                WorkReport.period_end < today - timedelta(days=s["work_reports.retention_days"])
             )
         ),
     }
@@ -177,17 +178,24 @@ class Task:
 TASKS: dict[str, Task] = {
     t.name: t
     for t in (
-        Task("metrics", "Daily metrics roll-up (yesterday + missing days)", _metrics),
+        Task("metrics", "Daily metrics roll-up (last days + missing days)", _metrics),
         Task("lead_scores", "Recompute lead scores", _lead_scores),
         Task("alerts", "Evaluate performance alerts", _alerts),
         Task("forecast", "Forecast snapshot / fill actuals", _forecast),
         Task("routes", "Build daily routes, close stale stays", _routes),
+        Task("work_reports", "Work reports: build new ones, update recent ones", _work_reports),
         Task("notify_frequent", "Follow-up, attendance and open-visit reminders", _notify_frequent),
-        Task("notify_morning", "Morning digests and target pace", _notify_morning),
+        Task(
+            "notify_morning",
+            "Morning digests, work report summary and target pace",
+            _notify_morning,
+        ),
         Task("notify_midmorning", "Stale hot leads and overdue invoices", _notify_midmorning),
         Task("notify_evening", "Tomorrow's plan", _notify_evening),
         Task("dispatch", "Send pending push notifications", _dispatch),
-        Task("retention", "Delete expired pings, routes and audit entries", _retention),
+        Task(
+            "retention", "Delete expired pings, routes, work reports and audit entries", _retention
+        ),
     )
 }
 

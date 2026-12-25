@@ -94,6 +94,8 @@ async def _run_task(session: AsyncSession, task: str) -> None:
 
     result = await automation.run(session, task)
     logger.info("Automation task finished", extra={"task": task, "result": result})
+    if result.get("failed"):  # what worked is saved; the queue tries the rest again
+        raise RuntimeError(f"{task}: {result['failed']} failed, see the log")
 
 
 @job("automation.metrics", timeout_seconds=600)
@@ -119,6 +121,11 @@ async def forecast_snapshot(session: AsyncSession, payload: dict[str, Any]) -> N
 @job("automation.routes", timeout_seconds=600)
 async def build_routes(session: AsyncSession, payload: dict[str, Any]) -> None:
     await _run_task(session, "routes")
+
+
+@job("automation.work_reports", timeout_seconds=900)
+async def build_work_reports(session: AsyncSession, payload: dict[str, Any]) -> None:
+    await _run_task(session, "work_reports")
 
 
 @job("automation.notify_frequent", timeout_seconds=120)

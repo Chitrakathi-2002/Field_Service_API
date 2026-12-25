@@ -19,6 +19,7 @@ class NotificationCategory(StrEnum):
     EXPENSES = "expenses"
     INVOICES = "invoices"
     ALERTS = "alerts"
+    WORK_REPORTS = "work_reports"
     SYSTEM = "system"
 
 
